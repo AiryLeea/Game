@@ -10,7 +10,7 @@
     document.getElementById('solo31Info').hidden = !on;
     document.getElementById('onlineTitle').textContent = on ? '无尽挑战' : '联机大厅';
     document.getElementById('roomHint').textContent = on
-      ? '本机挑战 · 返回大厅即退出' : '所有房间都公开，也可以凭房码直达。';
+      ? '本机挑战 · 返回首页即退出' : '所有房间都公开，也可以凭房码直达。';
     const list = screen.querySelector('.lobby-scroll');
     list.setAttribute('aria-labelledby', on ? 'onlineTitle' : 'roomListCount');
     list.scrollTop = 0;

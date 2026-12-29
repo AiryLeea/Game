@@ -339,6 +339,8 @@ test('UI: real 1024×600 / 1280×720 / 390×740 viewports, reachable controls an
       });
       await page.wait('build HUD context and transition visible', () =>
         (window.BC_PURE_PVP || window.__blockcraft.hud.state.layout === 'build') &&
+        // Menu exit changes opacity immediately. The HUD syncs visibility on its next frame.
+        window.__blockcraft.hud.state.visible &&
         Number(getComputedStyle(document.getElementById('hud')).opacity) > 0.95);
       const hud = await page.evaluate(hudProbe);
       const hudImage = await page.screenshot(`build-HUD-${width}x${height}`);

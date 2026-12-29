@@ -62,9 +62,27 @@
       else if (e.key === 'ArrowRight') { e.preventDefault(); stepMode(1); }
     });
   }
-  function showMode(def, allowed) {
+  function roomPopulation() {
+    // Queue updates can arrive before a corresponding player joins the roster.
+    let humans = net.online && net.id && !netIsQueued(net.id) ? 1 : 0;
+    let bots = 0;
+    for (const id of net.players.keys()) {
+      if (id === net.id || netIsQueued(id)) continue;
+      if (netIsBotId(id)) bots++;
+      else humans++;
+    }
+    return humans + ' 真人 · ' + bots + ' 人机';
+  }
+  function matchSummary(def) {
+    const target = def.ladder ? '通关 ' + def.ladder.length + ' 把' : '先达 ' + def.scoreToWin + ' 击杀';
+    const config = BC.api.bots?.config;
+    if (typeof net !== 'undefined' && net.online) return roomPopulation() + ' · ' + target;
+    if (!config) return target;
+    return config.count ? '你和 ' + config.count + ' 名人机 · ' + target : '单人练习 · 空场';
+  }
+  function showMode(def, allowed, summary) {
     modeNodes.name.textContent = def.name;
-    modeNodes.rule.textContent = (def.teams ? '红蓝对抗' : '个人混战') + ' · 先达 ' + def.scoreToWin + ' 击杀';
+    modeNodes.rule.textContent = summary;
     // The selector already states the rule; the hint only adds who decides.
     modeNodes.desc.textContent = allowed ? '' : '当前模式由房主决定';
     modeNodes.root.title = def.desc.replace(/先达 \d+/, '先达 '+def.scoreToWin);
@@ -85,10 +103,11 @@
     buildModePicker();
     const allowed = typeof modes.canConfigure === 'function' ? modes.canConfigure() : true;
     const def = modes.selectedDef;
-    const key = def.id + '|' + allowed + '|' + def.scoreToWin;
+    const summary = matchSummary(def);
+    const key = def.id + '|' + allowed + '|' + def.scoreToWin + '|' + summary;
     if (key === modeKey) return;
     modeKey = key;
-    showMode(def, allowed);
+    showMode(def, allowed, summary);
   }
 
   /* ================= Pixel icons =================
@@ -159,7 +178,7 @@
     const add = (id, name, k, d) => {
       if (!id || seen.has(id)) return;
       seen.add(id);
-      list.push({ id, name: safeName(name || 'Player'), self: id === net.id, host: id === netOwnerId(), machine: id === net.hostId,
+      list.push({ id, queued: netIsQueued(id), name: safeName(name || 'Player'), self: id === net.id, host: id === netOwnerId(), machine: id === net.hostId,
         team: connection ? connection.teamFor(id) : null, kills: k || 0, deaths: d || 0 });
     };
     add(net.id, typeof playerName === 'string' ? playerName : 'You', kills, deaths);
@@ -181,12 +200,14 @@
     host.inert = players.length === 0;
     if (!players.length) { host.textContent = ''; host.dataset.key = ''; return; }
     const connection = api(), amHost = !!(connection && connection.isOwner), teams = teamsActive();
-    const key = JSON.stringify([teams, amHost, players.map((p) => [p.id, p.name, p.team, p.host, p.machine])]);
+    const key = JSON.stringify([teams, amHost, players.map((p) => [p.id, p.name, p.team, p.host, p.machine, p.queued])]);
     if (host.dataset.key === key) return;
     host.dataset.key = key;
     host.textContent = '';
     const head = el('div', 'ui-teams-head');
-    head.append(el('h3', '', '玩家列表'), el('span', 'ui-count', String(players.length)),
+    const queued = players.filter(p => p.queued).length;
+    const count = queued ? (players.length - queued) + ' 在场 · ' + queued + ' 排队' : String(players.length);
+    head.append(el('h3', '', '玩家列表'), el('span', 'ui-count', count),
       el('p', 'ui-hint', teams ? (amHost ? '可调整所有人的阵营' : '可切换自己的阵营') : '个人对战'));
     host.appendChild(head);
     const grid = el('div', 'ui-teams-grid' + (teams ? '' : ' is-solo'));
@@ -198,8 +219,8 @@
       members.forEach((p) => {
         const row = el('div', 'ui-player' + (p.self ? ' is-self' : ''));
         const name = el('span', 'ui-player-name', p.name);
-        if (p.self || p.host || p.machine) {
-          const role = [p.self && '你', p.host ? '房主' : p.machine && '主机'].filter(Boolean).join(' · ');
+        if (p.self || p.host || p.machine || p.queued) {
+          const role = [p.self && '你', p.host ? '房主' : p.machine && '主机', p.queued && '排队中'].filter(Boolean).join(' · ');
           name.appendChild(el('em', p.host ? 'ui-host' : 'ui-you', role));
         }
         row.appendChild(name);
@@ -217,26 +238,22 @@
     host.appendChild(grid);
   }
 
-  /* ================= Pause: 4-tier WebGL2 graphics switcher ================= */
-  (function () {
-    const actions = document.querySelector('.ui-pause-actions');
+  // Home, Pause and Settings all use the same graphics preset.
+  function bindQualityButton(button) {
     const graphics = BC.api.graphics;
-    if (!actions || !graphics) return;
-    const b = el('button', 'ui-btn');
-    b.id = 'pauseGraphics';
-    b.type = 'button';
-    const label = () => {
-      const name = graphics.label || graphics.quality;
-      b.textContent = '画质：' + name;
-    };
-    b.addEventListener('click', () => {
-      if (typeof graphics.cycleQuality === 'function') graphics.cycleQuality();
-      else graphics.setQuality(graphics.quality === 'high' ? 'low' : 'high');
-    });
-    BC.on('graphicsChanged', label);
-    label();
-    actions.insertBefore(b, document.getElementById('pauseHome'));
-  })();
+    if (!button || !graphics) return;
+    const sync = () => { button.textContent = '画质：' + graphics.label; };
+    button.title = '点击切换画质';
+    button.addEventListener('click', () => graphics.cycleQuality());
+    BC.on('graphicsChanged', sync);
+    sync();
+  }
+  const quality = el('button', 'ui-btn');
+  quality.id = 'pauseGraphics';
+  quality.type = 'button';
+  document.getElementById('pauseHome').before(quality);
+  bindQualityButton(quality);
+  bindQualityButton(document.getElementById('settingsGraphics'));
 
   /* ================= HUD ================= */
   const hud = el('div', 'ui-hud');
@@ -380,6 +397,8 @@
   BC.on('teamChanged', refreshMenus, 95);
   BC.on('modeChanged', refreshMenus, 95);
   BC.on('matchScale', refreshMenus, 95);
+  BC.on('menuScreenChanged', screen => { if (screen === 'home') renderModes(); }, 95);
+  BC.on('queueChanged', refreshMenus, 95);
   BC.on('matchConfigDenied', renderModes, 95);
   BC.on('netStatus', renderModes, 95);
   BC.on('lateFrame', hudUpdate, 900);
@@ -387,7 +406,7 @@
   refreshMenus();
   hudUpdate();
 
-  BC.api.ui = { refresh: refreshMenus, roster, hud: H };
+  BC.api.ui = { refresh: refreshMenus, roster, roomPopulation, hud: H, bindQualityButton };
   BC.api.lobby = BC.api.ui; // older name
 })();
 

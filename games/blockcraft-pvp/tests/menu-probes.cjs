@@ -69,6 +69,14 @@ async function menuFlowProbe(lab, page) {
     await page.click('#menuSettings');
     const settings = await page.evaluate(menuStateProbe, 'settings');
     shots.push(await page.screenshot(`home-settings-${width}x${height}`));
+    if (width === 1280) {
+      const previous = await page.evaluate(() => BC.api.graphics.quality);
+      await page.click('#settingsGraphics');
+      await page.wait('graphics preset shared by all menus', old =>
+        BC.api.graphics.quality !== old && ['settingsGraphics', 'pauseGraphics', 'homeGfxBtn'].every(id =>
+          document.getElementById(id).textContent === '画质：' + BC.api.graphics.label), previous);
+      await page.evaluate(quality => BC.api.graphics.setQuality(quality), previous);
+    }
     await page.click('#settingsBack');
     await page.evaluate(menuStateProbe, 'home');
     await page.play();

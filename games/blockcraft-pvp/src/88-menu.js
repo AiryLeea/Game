@@ -166,10 +166,8 @@
     activate('settings');
     releaseCapture(true);
     refreshSettings();
-    var label = settingsReturn === 'pause' ? '暂停' : settingsReturn === 'play' ? '角色与对局'
+    var label = settingsReturn === 'pause' ? document.getElementById('pauseTitle').textContent : settingsReturn === 'play' ? '角色与对局'
       : settingsReturn === 'online' ? '联机大厅' : '首页';
-    text('settingsBackLabel', label);
-    text('settingsDone', '返回' + label);
     document.getElementById('settingsBack').setAttribute('aria-label', '返回' + label);
     document.getElementById('settingsBack').dataset.menuScreen = settingsReturn;
     document.getElementById('settingsDone').dataset.menuScreen = settingsReturn;
@@ -198,6 +196,12 @@
     if (next === 'settings') return openSettings();
     if (next !== 'play' && next !== 'online') return false;
     pageOrigin = origin || document.activeElement;
+    if (next === 'online') {
+      const fromPause = roots.pause.contains(pageOrigin);
+      const back = document.getElementById('onlineBack');
+      back.dataset.menuScreen = fromPause ? 'pause' : 'home';
+      back.setAttribute('aria-label', fromPause ? '返回对局菜单' : '返回首页');
+    }
     activate(next);
     releaseCapture(true);
     refreshSettings();
@@ -467,29 +471,34 @@
     return String(input ? input.value : '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
   }
 
+  function launchLabel() {
+    if (BC.flags.queued) return enteredWorld ? '继续观战' : '进入观战';
+    return enteredWorld ? '继续对战' : '开始对战';
+  }
+
   function refreshConnection() {
     var status = connectionStatus();
     var room = status.room || '';
     var solo = !!BC.flags.solo31;
     var online = !!status.online;
     var joining = status.mode === 'mqtt' && connectionPending(status);
-    var players = Math.max(1, Number(status.players) || 1);
     var authority = status.canConfigure ? '你可切换模式与地图' : '房主控制模式与地图';
     var label = room ? '在线房间' : '单人训练';
     var detail = status.configError ? '地图同步失败，请取消后重试。'
       : joining ? online ? '正在同步共享地图…' : '正在连接…'
       : status.desync && online ? '正在重新同步地图…'
-      : online ? players + ' 名玩家在线 · ' + authority : '本地战场';
+      : online ? BC.api.ui.roomPopulation() + ' · ' + authority : '本地战场';
     text('homeConnectionLabel', label);
     text('homeConnectionDetail', detail);
     text('onlineSessionName', room ? '房间 ' + room : label);
     text('onlineSessionStatus', detail);
     text('onlineHomeNote', online || room
-      ? '返回大厅不会断开当前房间，对局仍会继续。'
+      ? '返回首页不会断开当前房间，对局仍会继续。'
       : '可以从公开列表加入房间，也可以输入房间码。');
-    text('pauseSessionNote', solo ? '返回大厅将退出挑战。再次输入 1V31 可重新开始。' : online || room
-      ? '联机对局在暂停期间仍会继续，返回大厅将保留房间。'
-      : '返回大厅将保留当前地图与个人设置。');
+    text('pauseTitle', online || room ? '对局菜单' : '已暂停');
+    text('pauseSessionNote', solo ? '返回首页将退出挑战。再次输入 1V31 可重新开始。' : online || room
+      ? '联机对局仍在进行，返回首页会保留房间。'
+      : '返回首页将保留当前地图与个人设置。');
 
     var blocked = loadingWorld() || worldBusy();
     var join = document.getElementById('onlineBtn');
@@ -514,7 +523,7 @@
     var lobbyPlay = document.getElementById('lobbyPlay');
     if (lobbyPlay) {
       lobbyPlay.disabled = (!room && !solo) || joining || !canPlay();
-      text('lobbyPlay', solo && blocked ? '准备中…' : '开始对战');
+      text('lobbyPlay', solo && blocked ? '准备中…' : launchLabel());
     }
     var input = document.getElementById('roomInput');
     if (input) input.disabled = solo || joining || !!room;
@@ -545,7 +554,9 @@
     var team = match ? match.selfTeam : modes ? modes.localTeam : null;
     text('homeMapSeed', seed == null ? '加载中…' : String(seed >>> 0));
     text('pauseContext', name + (seed == null ? '' : ' · 种子 ' + (seed >>> 0)));
-    text('pauseTeam', team === 'red' ? '红队' : team === 'blue' ? '蓝队' : def && def.teams === false ? '个人混战' : '未分配阵营');
+    const side = team === 'red' ? '红队' : team === 'blue' ? '蓝队'
+      : def && def.teams === false ? '个人混战' : '未分配阵营';
+    text('pauseTeam', BC.flags.queued ? '排队观战' : side);
     var teamEl = document.getElementById('pauseTeam');
     if (teamEl) teamEl.style.color = team === 'red' ? 'var(--mc-red)' : team === 'blue' ? 'var(--mc-blue)' : '';
     var red = match ? Math.max(0, Number(match.red) || 0) : 0;
@@ -565,17 +576,18 @@
     var starting = captureStarting();
     var dead = typeof alive !== 'undefined' && !alive;
     var ready = canPlay() && !starting;
+    const entering = BC.flags.queued ? '正在进入观战…' : '正在进入战斗…';
     var progress = document.getElementById('homeProgress');
     if (play.disabled === ready) play.disabled = !ready;
     play.setAttribute('aria-busy', loading || busy || starting ? 'true' : 'false');
     resume.disabled = !canPlay() || starting;
     resume.setAttribute('aria-busy', starting ? 'true' : 'false');
-    text('pauseResume', starting ? '进入中…' : '继续游戏');
+    text('pauseResume', starting ? '进入中…' : BC.flags.queued ? '继续观战' : '继续游戏');
     var setupStart = document.getElementById('playSetupStart');
     if (setupStart) {
       setupStart.disabled = !ready;
       setupStart.setAttribute('aria-busy', starting ? 'true' : 'false');
-      text('playSetupStart', starting ? '进入中…' : busy ? '准备中…' : enteredWorld ? '继续对战' : '开始对战');
+      text('playSetupStart', starting ? '进入中…' : busy ? '准备中…' : launchLabel());
     }
     if (progress) {
       progress.hidden = !loading && !busy;
@@ -585,21 +597,22 @@
     }
     if (!loading && !busy) text('play', starting ? '进入中…' : dead ? '复活中…'
       : BC.flags.playerRepairBlocked ? '等待空间'
-      : enteredWorld ? '继续对战' : '开始对战');
+      : launchLabel());
     else if (!loading && linking) text('play', status.configError ? '连接异常' : '连接中…');
     text('homeLoadHint', loading ? '正在生成战场…'
       : linking ? status.configError ? '房间连接失败，请取消后重试。'
         : '正在连接房间…'
       : busy ? '正在切换地图…'
-      : starting ? '正在进入战斗…'
+      : starting ? entering
       : dead ? '等待复活…'
       : BC.flags.playerRepairBlocked ? '正在脱离障碍…'
-      : captureDenied ? '未成功锁定鼠标，请再次点击开始对战。'
+      : captureDenied ? '未成功锁定鼠标，请再次点击「' + launchLabel() + '」。'
       : '');
-    text('pauseInputHint', starting ? '正在进入战斗…'
+    text('pauseInputHint', starting ? entering
       : !canPlay() ? '等待地图就绪或复活…'
-      : captureDenied ? '未成功锁定鼠标，请再次点击继续游戏。'
-      : BC.api.touch && BC.api.touch.enabled ? '' : '按 Esc 也可直接返回战斗。');
+      : captureDenied ? '未成功锁定鼠标，请再次点击「' + resume.textContent + '」。'
+      : BC.api.touch && BC.api.touch.enabled ? ''
+      : BC.flags.queued ? '按 Esc 也可继续观战。' : '按 Esc 也可直接返回战斗。');
   }
 
   function refresh() {

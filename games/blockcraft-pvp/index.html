@@ -754,7 +754,7 @@
 <section id="playSetupScreen" class="bc-menu ui-screen hidden" role="dialog" aria-modal="true" aria-labelledby="playSetupTitle" aria-hidden="true" hidden inert>
   <div class="prep-board">
     <header class="prep-header">
-      <button id="playSetupBack" class="prep-button" type="button" data-menu-back data-menu-screen="home">
+      <button id="playSetupBack" class="ui-back" aria-label="返回首页" type="button" data-menu-back data-menu-screen="home">
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回
       </button>
       <h2 id="playSetupTitle" tabindex="-1">角色与对局</h2>
@@ -810,7 +810,7 @@
 <section id="onlineScreen" class="bc-menu ui-screen ui-page hidden" role="dialog" aria-modal="true" aria-labelledby="onlineTitle" aria-hidden="true" hidden inert>
   <div class="ui-sheet">
     <header class="ui-sheet-head">
-      <button id="onlineBack" class="ui-back" type="button" data-menu-back data-menu-screen="home"><span aria-hidden="true">←</span> 返回</button>
+      <button id="onlineBack" class="ui-back" type="button" data-menu-back data-menu-screen="home"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回</button>
       <h2 id="onlineTitle" tabindex="-1">联机大厅</h2>
       <button id="directCheck" class="ui-btn" type="button" aria-haspopup="dialog" aria-controls="directDialog">联机诊断</button>
     </header>
@@ -883,8 +883,9 @@
 <section id="settingsMenu" class="bc-menu ui-screen ui-page hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" aria-hidden="true" hidden inert>
   <div class="ui-sheet">
     <header class="ui-sheet-head">
-      <button id="settingsBack" class="ui-back" type="button" data-settings-back data-menu-screen="home"><span aria-hidden="true">←</span> <span id="settingsBackLabel">返回</span></button>
+      <button id="settingsBack" class="ui-back" type="button" data-settings-back data-menu-screen="home"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回</button>
       <h2 id="settingsTitle" tabindex="-1">设置</h2>
+      <button id="settingsGraphics" class="ui-btn" type="button">画质</button>
     </header>
     <nav id="settingsTabs" class="ui-tabs" role="tablist" aria-label="设置分类">
       <button id="settingsTabAim" type="button" role="tab" aria-selected="true" aria-controls="settingsAim" data-settings-tab="aim">瞄准</button>
@@ -995,9 +996,9 @@
       <p id="pauseContext">当前对局</p>
       <div class="ui-pause-score"><span id="pauseTeam"></span><span id="pauseScore"></span></div>
     </header>
-    <div class="ui-pause-actions"><button id="pauseResume" class="ui-cta" type="button" aria-describedby="pauseInputHint" disabled>继续游戏</button><button id="pauseTouchLayout" class="ui-btn ui-touch-only" type="button">自定义触控布局</button><button id="pauseSettings" class="ui-btn" type="button" data-menu-open="settings" data-menu-screen="settings">设置</button><button id="pauseRoom" class="ui-btn" type="button" data-menu-open="online" data-menu-screen="online" hidden>房间与邀请码</button><button id="pauseHome" class="ui-btn ui-btn-quiet" type="button" data-menu-home data-menu-screen="home">返回大厅</button></div>
+    <div class="ui-pause-actions"><button id="pauseResume" class="ui-cta" type="button" aria-describedby="pauseInputHint" disabled>继续游戏</button><button id="pauseTouchLayout" class="ui-btn ui-touch-only" type="button">自定义触控布局</button><button id="pauseSettings" class="ui-btn" type="button" data-menu-open="settings" data-menu-screen="settings">设置</button><button id="pauseRoom" class="ui-btn" type="button" data-menu-open="online" data-menu-screen="online" hidden>联机大厅</button><button id="pauseHome" class="ui-btn" type="button" data-menu-home data-menu-screen="home">返回首页</button></div>
     <div id="pauseTeams" class="ui-teams-slot"></div>
-    <p id="pauseInputHint" class="ui-hint" role="status" aria-live="polite">按 Esc 也可直接返回战斗。</p><p id="pauseSessionNote" class="ui-hint">返回大厅将保留当前地图与个人设置。</p>
+    <p id="pauseInputHint" class="ui-hint" role="status" aria-live="polite">按 Esc 也可直接返回战斗。</p><p id="pauseSessionNote" class="ui-hint">返回首页将保留当前地图与个人设置。</p>
   </div>
 </section>
 

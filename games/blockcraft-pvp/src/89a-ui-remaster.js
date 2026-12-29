@@ -348,11 +348,15 @@
       border: 1px solid var(--mc-line);
       z-index: 3;
     }
-    @media (max-width: 720px) {
+    @media (max-width: 740px) {
       #homeTeams:not([hidden]) {
-        max-block-size: calc(var(--bc-play-height, 100dvh) - var(--home-top) - 100% - 60px - max(14px, env(safe-area-inset-bottom)));
         padding: 8px 10px;
+        max-block-size: calc(var(--bc-play-height, 100dvh) - var(--home-top) - 100% - 124px - max(14px, env(safe-area-inset-bottom)));
       }
+      .ui-teams-head .ui-count { font-size: 12px; }
+    }
+    @media (max-width: 520px) {
+      #homeTeams:not([hidden]) { max-block-size: max(68px, calc(var(--bc-play-height, 100dvh) - var(--home-top) - 100% - 194px)); }
     }
     .ui-teams-head { border-top: 0 !important; padding-top: 0 !important; }
     .ui-team h4 { border-bottom-width: 1px !important; padding-bottom: 6px !important; }
@@ -555,7 +559,10 @@
     }
     #hint :is(.ui-cta, .ui-row) { min-height: 48px !important; border-radius: 12px !important; }
     #hint .ui-arrow { width: 44px !important; height: 44px !important; border-radius: 12px !important; }
-    #hint .ui-modepick-body { min-inline-size: 10em; align-items: center; }
+    #homeModesSlot { align-self: stretch; }
+    #hint .ui-modepick-body { flex: 1; min-inline-size: 0; align-items: center; text-align: center; }
+    #homeModeDesc { text-align: center; }
+    #hint .ui-arrow { flex: none; }
     #hint .mc-action-row, #hint .ui-menu { gap: 8px !important; }
     #hint .mc-pill { min-block-size: 44px; }
     @media (max-width: 520px) {
@@ -634,7 +641,32 @@
       --mc-choice-ink: var(--mc-ink);
     }
 
-    /* ================= Secondary Sheets & Pause Menu ================= */
+    /* Share the header and content edges across secondary screens. */
+    .bc-menu {
+      --page-gutter: 24px;
+      --page-left: max(var(--page-gutter), env(safe-area-inset-left));
+      --page-right: max(var(--page-gutter), env(safe-area-inset-right));
+      --page-top: max(16px, var(--bc-safe-top));
+      --page-title: 24px;
+      --page-gap: 16px;
+    }
+    @media (max-width: 1080px), (max-height: 680px) {
+      .bc-menu { --page-gutter: 16px; --page-top: max(12px,var(--bc-safe-top)); --page-title: 22px; --page-gap: 12px; }
+    }
+    @media (max-height: 520px), (max-width: 520px) {
+      .bc-menu { --page-top: max(8px,var(--bc-safe-top)); --page-title: 19px; --page-gap: 8px; }
+    }
+    .bc-menu .ui-back { flex: none; min-height: 44px; padding-inline: 14px; gap: 8px; }
+    .ui-back svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .bc-menu :is(.ui-sheet-head h2, #playSetupTitle, #pauseTitle) {
+      font: 700 var(--page-title)/1.2 var(--mc-font);
+      letter-spacing: -0.01em;
+    }
+    @media (max-height: 580px), (max-width: 520px), (orientation: landscape) and (max-width: 800px) {
+      .bc-menu .ui-back { width: 44px; justify-content: center; padding: 0; gap: 0; font-size: 0 !important; border-radius: 50% !important; }
+    }
+    .ui-sheet-head, .prep-header { gap: var(--page-gap); }
+    .prep-header .ui-back { align-self: flex-start; }
     .ui-page {
       background: rgba(10, 12, 16, 0.62) !important;
     }
@@ -650,24 +682,23 @@
       box-shadow: 18px 0 48px rgba(0, 0, 0, 0.48) !important;
     }
     .ui-sheet-head {
-      padding: 16px 24px !important;
+      padding: var(--page-top) var(--page-right) 16px var(--page-left);
       border-bottom: 1px solid var(--mc-line);
     }
     .ui-sheet-body {
-      padding: 20px 24px 24px !important;
+      padding: 20px var(--page-right) 24px var(--page-left);
       gap: 20px !important;
     }
     .ui-sheet-foot {
-      padding: 14px 24px !important;
+      padding: 14px var(--page-right) max(14px,env(safe-area-inset-bottom)) var(--page-left);
       border-top: 1px solid var(--mc-line) !important;
     }
     #menuOnline { min-height: 44px; }
     #onlineScreen { color-scheme: dark; }
-    #onlineScreen .ui-sheet { width: min(740px, 100%) !important; }
     .lobby-tools, .lobby-actions, #roomJoinForm, #roomSwitchDialog form {
       display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
     }
-    .lobby-tools { padding: 6px 24px; border-bottom: 1px solid var(--mc-line); }
+    .lobby-tools { padding: 10px var(--page-right) 10px var(--page-left); border-bottom: 1px solid var(--mc-line); }
     .lobby-tools h3 { margin: 0 auto 0 0; font: 600 16px var(--mc-font); }
     .lobby-tools label, #roomJoinForm label, .lobby-help { color: var(--mc-ink-2); font-size: 13px; }
     #roomListMode, #roomInput {
@@ -676,7 +707,7 @@
     }
     #roomInput { width: 8em; min-width: 0; flex: none; font-family: var(--mc-mono); }
     .lobby-scroll {
-      padding-inline: 24px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+      padding-inline: var(--page-left) var(--page-right); flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
       container-type: inline-size; scrollbar-color: #555b65 var(--mc-bg-solid);
     }
     #roomListStatus { margin: 12px 0; color: var(--mc-ink-2); font-size: 13px; }
@@ -754,7 +785,7 @@
       #roomListTable td button { padding-inline: 8px; }
     }
     @media (max-width: 720px), (max-height: 520px) {
-      .lobby-tools, .lobby-scroll { padding-inline: max(16px, env(safe-area-inset-left)); }
+      .lobby-tools { padding-block: 6px; }
       .lobby-foot { gap: 4px 8px; }
     }
     #bcFovReset,
@@ -773,23 +804,9 @@
       background: #313744;
     }
     @media (max-width: 720px), (max-height: 520px) {
-      .ui-sheet-head {
-        padding: 10px 16px !important;
-      }
-      .ui-sheet-head h2 {
-        font-size: 19px !important;
-      }
-      .ui-sheet-body {
-        padding: 12px 16px !important;
-        gap: 12px !important;
-      }
-      .ui-sheet-foot {
-        padding: 10px 16px !important;
-      }
-    }
-    .ui-sheet-head h2, #pauseTitle {
-      font: 700 24px/1.2 var(--mc-font) !important;
-      letter-spacing: -0.01em !important;
+      .ui-sheet-head { padding-bottom: 10px; }
+      .ui-sheet-body { padding-block: 12px; gap: 12px !important; }
+      .ui-sheet-foot { padding-block: 10px max(10px,env(safe-area-inset-bottom)); }
     }
     .ui-btn, .ui-back {
       border-radius: 8px !important;
@@ -807,7 +824,7 @@
       transform: scale(0.985) !important;
     }
     .ui-tabs {
-      padding-top: 10px !important;
+      padding: 10px var(--page-right) 10px var(--page-left);
       border-bottom: 1px solid var(--mc-line);
     }
     .ui-tabs button[role="tab"] {
@@ -825,30 +842,30 @@
     #settingsMenu .ui-sheet-body {
       container: settings / inline-size;
       grid-template-columns: minmax(0, 1fr);
-      padding-inline-start: max(16px, env(safe-area-inset-left)) !important;
-      padding-inline-end: max(16px, env(safe-area-inset-right)) !important;
     }
+    #settingsMenu .bcs-aim-section { max-width: none; }
     #settingsSaveStatus { color: var(--mc-ink-2); }
+    #settingsGraphics { margin-inline-start: auto; min-height: 44px; white-space: nowrap; }
+    #settingsDone { min-width: 88px; min-height: 44px; }
     @media (orientation: landscape) and (min-width: 520px) and (max-height: 520px) {
       #settingsMenu .ui-sheet {
         display: grid; grid-template-columns: auto minmax(0, 1fr);
         grid-template-rows: auto minmax(0, 1fr) auto;
       }
-      #settingsMenu .ui-sheet-head, #settingsTabs, #settingsMenu .ui-sheet-foot {
-        padding: 5px 16px !important;
-      }
-      #settingsMenu .ui-sheet-head, #settingsMenu .ui-sheet-foot {
-        padding-inline-start: max(16px, env(safe-area-inset-left)) !important;
-      }
-      #settingsTabs, #settingsMenu .ui-sheet-foot {
-        padding-inline-end: max(16px, env(safe-area-inset-right)) !important;
-      }
+      #settingsMenu .ui-sheet-head, #settingsTabs { padding-block: var(--page-top) 7px; }
+      #settingsMenu .ui-sheet-head { padding-inline-end: 0; }
+      #settingsMenu .ui-sheet-foot { padding-block-start: 6px; }
       #settingsTabs { justify-content: safe end; }
+      #settingsGraphics { padding-inline: 10px; }
+      @media (max-width: 580px) {
+        #settingsTabs { padding-inline-start: 6px; }
+        #settingsTabs button[role=tab] { padding-inline: 7px; }
+      }
       #settingsMenu :is(.ui-sheet-head, .ui-tabs, .ui-sheet-foot) button { min-block-size: 44px; }
       #settingsMenu .ui-sheet-body, #settingsMenu .ui-sheet-foot { grid-column: 1 / -1; }
       #settingsMenu .ui-sheet-body { padding-block: 8px !important; }
       #settingsMenu .ui-sheet-foot { padding-block-end: max(5px, env(safe-area-inset-bottom)) !important; }
-      #settingsTitle { font-size: 19px !important; }
+      #onlineScreen .ui-sheet-head { padding-bottom: 7px; }
     }
     /* Success notices can still be visible when the queue position arrives.
        Stack the two in the available lane rather than covering the roster. */
@@ -879,6 +896,18 @@
     }
     .ui-pause-card {
       border-right: 1px solid var(--mc-line) !important;
+      padding-inline: var(--page-left) var(--page-right);
+      gap: 16px;
+    }
+    .ui-pause-score { margin-top: 12px; }
+    #pauseContext, .ui-pause .ui-hint { color: var(--mc-ink-2); }
+    .ui-pause .ui-hint:empty { display: none; }
+    .ui-pause .ui-hint:not(:empty) + .ui-hint { margin-top: -8px; }
+    .ui-pause-actions .ui-btn { min-height: 44px; }
+    @media (max-height: 520px) {
+      .ui-pause-card { gap: 10px; }
+      .ui-pause-actions { gap: 8px; }
+      .ui-pause-score { margin-top: 6px; }
     }
     .ui-pause-actions .ui-cta {
       width: 100% !important;
@@ -1132,7 +1161,7 @@
       --prep-sub: rgb(245 246 248 / .82);
       --prep-shadow: 0 2px 8px rgb(0 0 0 / .44);
       --prep-gap: clamp(16px, 3dvh, 32px);
-      --prep-gutter: clamp(16px, 3dvw, 48px);
+      --prep-gutter: var(--page-gutter);
       --prep-radius: 12px;
       --prep-control: 48px;
       color-scheme: dark;
@@ -1142,13 +1171,13 @@
     #playSetupScreen .prep-board {
       position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--prep-gap);
       inline-size: 100%; max-inline-size: 1504px; block-size: 100%; min-inline-size: 0;
-      margin-inline: auto; padding-block: max(24px, var(--bc-safe-top)) max(24px, env(safe-area-inset-bottom));
+      margin-inline: auto; padding-block: var(--page-top) max(24px, env(safe-area-inset-bottom));
       padding-inline: max(var(--prep-gutter), env(safe-area-inset-left)) max(var(--prep-gutter), env(safe-area-inset-right));
     }
-    .prep-header { display: flex; align-items: center; gap: 16px; }
-    #playSetupTitle { font: 700 28px/1.2 var(--mc-font); text-shadow: var(--prep-shadow); white-space: nowrap; }
+    .prep-header { display: flex; align-items: center; }
+    #playSetupTitle { text-shadow: var(--prep-shadow); white-space: nowrap; }
     #playSetupStatusHost { margin-inline-start: auto; min-inline-size: 0; text-align: end; }
-    #playSetupStatusHost #lobbyStatus { color: var(--prep-sub); font-size: 14px; text-shadow: var(--prep-shadow); }
+    #playSetupStatusHost #lobbyStatus { color: var(--prep-sub); font-size: 13px; text-shadow: var(--prep-shadow); }
     #playSetupStart { border-radius: var(--prep-radius) !important; white-space: nowrap; }
     #playSetupScreen .prep-button, #playSetupScreen #bcSeedRandom, .prep-name, #prepOptions #throwKit select {
       min-block-size: var(--prep-control); border-radius: var(--prep-radius);
@@ -1178,8 +1207,14 @@
       overflow: auto; overscroll-behavior: contain;
     }
     .prep-side > * { flex: none; }
+    @media (min-width: 801px) and (min-height: 581px) {
+      /* Equal top edges, including when one column has fewer options. */
+      .prep-side { block-size: min(100%, calc(484px + 2 * var(--prep-gap))); }
+      #prepOptions #throwKit { border-block-start: 1px solid var(--mc-line-strong); padding-top: var(--prep-gap); }
+      #prepOptions .ui-bots.is-off + #throwKit { padding-top: 0; border: 0; }
+    }
     #playSetupContent .bcs-label, #prepOptions .prep-label, #throwTitle {
-      font: 600 17px/1.3 var(--mc-font); color: var(--mc-ink); text-shadow: var(--prep-shadow);
+      font: 600 16px/1.35 var(--mc-font); color: var(--mc-ink); text-shadow: var(--prep-shadow);
     }
     #playSetupContent button[aria-pressed="false"] {
       --mc-choice-bg: var(--prep-glass); --mc-choice-border: var(--mc-line);
@@ -1190,6 +1225,7 @@
       min-block-size: 60px; border-radius: var(--prep-radius); gap: 4px 8px; padding: 8px 16px;
     }
     #playSetupContent .bcs-mode-name { font-size: 16px; white-space: nowrap; }
+    #bcModeGrid .bcs-mode[aria-pressed=false] .bcs-mode-rule { color: var(--mc-ink-2); }
     #playSetupContent .bcs-mode-rule, #playSetupContent .bcs-note { font-size: 13px; }
     #playSetupContent .bcs-map-section {
       display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
@@ -1270,7 +1306,7 @@
     #playSetupScreen #chars {
       position: relative; grid-area: strip; justify-self: center; min-inline-size: 0; max-inline-size: 100%;
       display: flex; gap: clamp(4px, .5dvw, 8px); padding: 4px; overflow: auto;
-      scroll-snap-type: x proximity; overscroll-behavior-x: contain; scrollbar-width: none;
+      scroll-snap-type: x proximity; scroll-padding-inline: 36px; overscroll-behavior-x: contain; scrollbar-width: none;
     }
     #playSetupScreen #chars::-webkit-scrollbar { display: none; }
     #playSetupScreen #chars .char {
@@ -1297,8 +1333,8 @@
       #playSetupScreen { --prep-glass: var(--mc-bg-solid); --prep-shade: rgb(9 13 19 / .88); --prep-sub: var(--mc-ink); }
     }
     @media (max-width: 1080px), (max-height: 680px) {
-      #playSetupScreen { --prep-control: 44px; --prep-gap: 16px; --prep-gutter: 16px; --prep-radius: 8px; }
-      #playSetupScreen .prep-board { padding-block: max(12px, var(--bc-safe-top)) max(12px, env(safe-area-inset-bottom)); }
+      #playSetupScreen { --prep-control: 44px; --prep-gap: 16px; --prep-radius: 8px; }
+      #playSetupScreen .prep-board { padding-block: var(--page-top) max(12px, env(safe-area-inset-bottom)); }
       #playSetupContent { grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr) minmax(0, 1fr); column-gap: 12px; }
       #playSetupContent .bcs-mode { min-height: 52px; padding: 8px; }
       #playSetupContent .bcs-mode-name { font-size: 14px; }
@@ -1306,14 +1342,14 @@
       #prepOptions .ui-bots, #prepOptions #throwKit { gap: 8px; }
       #prepOptions .ui-bots-row button { padding-inline: 2px; font-size: 13px; }
       #prepOptions #throwKit select { font-size: 14px; padding: 4px; }
-      #playSetupTitle, #characterSelected { font-size: 22px; }
+      #characterSelected { font-size: 22px; }
       #characterChooser { gap: 8px; }
     }
     /* Landscape phones: a wheel, a model and a short grouped list. The top
        segmented control has its own space even on a 568px screen. */
     #playSetupScreen.prep-compact {
-      --prep-gap: 12px; --prep-gutter: 20px; --prep-pad: 16px;
-      --prep-top: max(12px, var(--bc-safe-top)); --prep-bottom: max(8px, env(safe-area-inset-bottom));
+      --prep-gap: 12px; --prep-gutter: var(--page-gutter); --prep-pad: 16px;
+      --prep-top: var(--page-top); --prep-bottom: max(8px, env(safe-area-inset-bottom));
       --prep-left: max(var(--prep-gutter), env(safe-area-inset-left), env(safe-area-inset-right));
       --prep-right: var(--prep-left);
       --prep-panel: rgb(19 23 30 / .78); --prep-pick: rgb(255 255 255 / .14);
@@ -1325,9 +1361,6 @@
     }
     .prep-compact .prep-header { gap: 8px; }
     .prep-compact #playSetupTitle, .prep-compact #characterSelected { font-size: var(--prep-display); }
-    #playSetupScreen.prep-compact #playSetupBack {
-      border-radius: 50%; inline-size: 44px; padding: 0; gap: 0; font-size: 0; background: var(--prep-panel);
-    }
     #playSetupScreen.prep-compact #playSetupStart {
       min-width: 0 !important; height: 44px !important; min-height: 44px !important;
       padding-inline: 20px !important; margin-inline-start: auto; border-radius: 24px !important;
@@ -1497,7 +1530,10 @@
     }
     @media (max-width: 540px) {
       .prep-compact #prepOptions .prep-seats .prep-label { display: none; }
-      .prep-compact #playSetupContent { grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr) minmax(0, 1fr); }
+      .prep-compact #playSetupContent { grid-template-columns: minmax(0, 1fr) minmax(0, .96fr) minmax(0, 1.08fr); }
+      #playSetupScreen.prep-compact #prepOptions .prep-rules { gap: 3px; }
+      .prep-compact #prepOptions #throwKit select { font-size: 12px; }
+      .prep-compact #prepOptions .prep-name #nameInput { padding-inline: 2px; }
     }
     @media (prefers-reduced-motion: reduce) {
       .prep-compact #bcModeGrid .bcs-mode-name { transform: none; }
@@ -1511,14 +1547,11 @@
         grid-template-columns: minmax(0, 1fr); grid-template-rows: clamp(264px, 44dvh, 460px) repeat(3, max-content);
         gap: 16px; overflow: auto; padding-inline: 4px; overscroll-behavior: contain; align-content: start;
       }
-      #playSetupScreen .prep-board { padding-inline: 12px; }
       .prep-stage { touch-action: pan-y pinch-zoom; }
-      #playSetupTitle { font-size: 17px; }
       #playSetupStatusHost { display: none; }
       #playSetupScreen #playSetupStart { min-width: 0 !important; margin-inline-start: auto; padding-inline: 12px !important; }
-      #playSetupScreen #playSetupBack { padding-inline: 8px; gap: 4px; font-size: 13px; }
       .prep-header { gap: 8px; }
-      .prep-side { min-block-size: max-content; max-block-size: none; overflow: visible; gap: 16px; }
+      .prep-side { block-size: auto; min-block-size: max-content; max-block-size: none; overflow: visible; gap: 16px; }
       #prepOptions .ui-bots-hint { display: block; }
       #prepOptions #throwKit select { font-size: 16px; }
     }
@@ -1556,18 +1589,7 @@
     gfxBtn.type = 'button';
     gfxBtn.id = 'homeGfxBtn';
     gfxBtn.className = 'mc-pill';
-    const syncGfx = () => {
-      const g = BC.api && BC.api.graphics;
-      gfxBtn.textContent = '画质：' + (g ? g.label : '高清');
-    };
-    gfxBtn.addEventListener('click', () => {
-      const g = BC.api && BC.api.graphics;
-      if (!g) return;
-      if (typeof g.cycleQuality === 'function') g.cycleQuality();
-      else g.setQuality(g.quality === 'high' ? 'low' : 'high');
-    });
-    BC.on('graphicsChanged', syncGfx);
-    syncGfx();
+    BC.api.ui.bindQualityButton(gfxBtn);
 
     const fsBtn = document.createElement('button');
     fsBtn.type = 'button';
@@ -1616,20 +1638,11 @@
     setText('menuSettings', '设置');
     setText('playSetupTitle', '角色与对局');
     setText('settingsTitle', '设置');
-    setText('pauseTitle', '已暂停');
-    setText('pauseSettings', '设置');
-    setText('pauseHome', '返回大厅');
-    setText('pauseRoom', '房间与邀请码');
     setText('pauseTouchLayout', '自定义触控布局');
     setText('settingsTabAim', '瞄准');
     setText('settingsTabReticle', '准星');
     setText('settingsTabAudio', '音频');
     setText('settingsTabControls', '按键');
-    setText('settingsDone', '完成');
-    setText('settingsBackLabel', '返回');
-    document.querySelectorAll('.ui-back').forEach((b) => {
-      if (b.id !== 'settingsBack') b.innerHTML = '<span aria-hidden="true">←</span> 返回';
-    });
     const inviteLabel = document.querySelector('.ui-invite .ui-label');
     if (inviteLabel) inviteLabel.textContent = '房间码';
     const deathH2 = document.querySelector('#death h2');
