@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1,viewport-fit=cover"
+  /><meta name="theme-color" content="#170d09" /><meta
+    name="apple-mobile-web-app-capable"
+    content="yes"
+  /><meta name="mobile-web-app-capable" content="yes" /><meta
+    name="apple-mobile-web-app-title"
+    content="骗子酒馆"
+  /><meta
+    name="apple-mobile-web-app-status-bar-style"
+    content="black-translucent"
+  /><link rel="manifest" href="/game.webmanifest" /><link
+    rel="icon"
+    href="/favicon.svg"
+  /><link rel="stylesheet" href="/src/client/style.css" /><title>
+    骗子酒馆 · 联机版
+  </title>
+
+  <div id="stage">
+    <div id="scenery" aria-hidden="true"></div>
+    <main>
+      <div class="shade"></div>
+      <header>
+        <div class="row">
+          <span class="logo">♠</span>
+          <h1>骗子酒馆</h1>
+        </div>
+        <div class="round" id="round"></div>
+        <div>
+          <button class="fs" onclick="toggleFull()">全屏</button
+          ><button onclick="soundToggle()" id="audio">音效 开</button
+          ><button onclick="rules()">玩法说明</button
+          ><button onclick="roomInfo()">房间</button>
+        </div>
+      </header>
+      <div id="seats"></div>
+      <div id="pile"></div>
+      <div id="message" aria-live="polite"></div>
+      <div class="target">
+        <b>本轮目标</b><strong id="rank"></strong>
+        <div>王牌可当任意牌</div>
+      </div>
+      <div id="hand"></div>
+      <div class="controls">
+        <button class="action" id="play" onclick="send('play')">出牌</button
+        ><button class="action wine" id="call" onclick="send('call')">
+          质疑</button
+        ><button class="action" id="assist" onclick="suggest()">
+          一键选牌
+        </button>
+      </div>
+      <footer>
+        <div id="mine" class="row"></div>
+        <span id="tip"></span
+        ><button id="history" onclick="logs()">牌局记录　☷</button>
+      </footer>
+      <dialog id="modal"></dialog>
+    </main>
+  </div>
+  <section id="hall">
+    <div class="welcome">
+      <button class="fs launch" onclick="toggleFull()">⛶ 全屏</button>
+      <div class="box" id="box"></div>
+      <button id="iosTip" hidden onclick="installHelp()">
+        <svg
+          viewBox="0 0 24 26"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M7 10H3V24H21V10H17M12 16V2M7 7L12 2L17 7" /></svg
+        ><span><b>建议添加到主屏幕</b>从主屏幕图标打开，游戏会自动横屏。</span
+        ><small>步骤 ›</small>
+      </button>
+    </div>
+  </section>
+  <div id="safe"></div>
+  <div id="toast"></div>
+  <script type="module" src="/src/client/ui.js"></script>
+</html>

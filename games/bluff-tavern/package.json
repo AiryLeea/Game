@@ -1,0 +1,31 @@
+{
+  "name": "bluff-tavern",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=24.13.0"
+  },
+  "scripts": {
+    "dev": "node src/server/main.ts --dev",
+    "build": "vite build",
+    "start": "node src/server/main.ts",
+    "test": "node --test tests/*.test.ts",
+    "check": "prettier --check src tests index.html package.json tsconfig.json && eslint src/client && tsc && npm test && npm run build",
+    "format": "prettier --write src tests index.html package.json tsconfig.json"
+  },
+  "dependencies": {
+    "three": "^0.160.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/ws": "^8.18.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
+    "typescript": "5.9",
+    "vite": "^7.3.8"
+  }
+}
