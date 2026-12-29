@@ -1,0 +1,33 @@
+{
+  "name": "blockcraft-pvp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A browser-based voxel shooter.",
+  "scripts": {
+    "start": "node server.js",
+    "server": "node server.js",
+    "test": "node --test --test-concurrency=1 tests/mode-rules.test.cjs tests/room-sync.test.cjs tests/direct-room.test.cjs tests/level2.test.cjs tests/relay-routing.test.cjs tests/quorum.test.cjs tests/throw-rules.test.cjs tests/airdrop.test.cjs tests/wasm-kernel.test.cjs tests/updates.test.cjs tests/development.test.cjs",
+    "test:syntax": "node tests/check-syntax.cjs",
+    "test:boot": "node --test --test-name-pattern=boot tests/regression.test.cjs",
+    "test:ui": "node --test \"--test-name-pattern=UI:|^menus:\" tests/regression.test.cjs",
+    "test:lan": "node --test --test-name-pattern=LAN tests/regression.test.cjs",
+    "check": "node tests/check-syntax.cjs",
+    "build": "node scripts/build-dist.cjs",
+    "preview": "node server.js --preview",
+    "signal": "node scripts/python.cjs signal-server/bc_signal.py",
+    "test:server": "node scripts/python.cjs -m unittest discover -s tests"
+  },
+  "keywords": [
+    "voxel",
+    "game",
+    "threejs",
+    "webgl",
+    "multiplayer",
+    "mqtt",
+    "shooter"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  }
+}

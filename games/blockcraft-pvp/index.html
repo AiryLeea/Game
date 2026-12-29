@@ -1,0 +1,1379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Blockcraft" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#111317" />
+<template id="gameLinks">
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon-180.png" />
+  <link rel="preload" href="./assets/vendor/three.js" as="script" />
+  <!-- bundle-preload -->
+  <link rel="preload" href="assets/wasm/blockcraft_wasm.wasm" as="fetch" crossorigin="anonymous" />
+</template>
+<script>
+  // Check the current browser, never the referring app or shared URL.
+  const bcInWeChat = /\b(?:MicroMessenger|WeChat(?:Win|Mac|Desktop|DevTools)?|Weixin)\b/i.test(navigator.userAgent) ||
+    !!window.WeixinJSBridge || window.__wxjs_environment === 'miniprogram';
+  // Both copy buttons share the game entry, without launch or sharing parameters.
+  const bcGameUrl = new URL(location.protocol === 'file:' ? 'index.html' : './', location.href).href;
+  if (bcInWeChat) {
+    document.querySelector('meta[name="viewport"]').content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+  } else {
+    // Keep the preload scanner from fetching the engine on the copy-only page.
+    document.head.appendChild(document.getElementById('gameLinks').content);
+  }
+</script>
+<title>Blockcraft PvP</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2309152b'/%3E%3Crect x='2' y='2' width='6' height='8' fill='%23ff3b4a'/%3E%3Crect x='2' y='2' width='6' height='2' fill='%23ff8790'/%3E%3Crect x='8' y='6' width='6' height='8' fill='%23338bff'/%3E%3Crect x='8' y='6' width='6' height='2' fill='%2386bdff'/%3E%3C/svg%3E" />
+<style>
+  * { box-sizing: border-box; }
+  /* Voxel Arcade: shared menu/HUD tokens, available before the scripts load. */
+  :root {
+    --bc-red: #ff3b4a; --bc-blue: #338bff;
+    --bc-red-fill: #ce2038; --bc-red-hover: #db263f;
+    --bc-blue-fill: #165bd8; --bc-blue-hover: #236bea;
+    --bc-accent: var(--bc-blue); --bc-accent-fill: var(--bc-blue-fill);
+    --bc-ink: #f7faff; --bc-dim: #bdceed;
+    --bc-line: #36537b; --bc-line-strong: #6584b1;
+    --bc-panel: #101e3a; --bc-surface: #162b4b; --bc-surface-hover: #1c385f;
+    --bc-glass: #101e3a; --bc-glass-deep: #09152b; --bc-edge: #060e1e;
+    --bc-radius: 2px;
+    --bc-panel-bevel: inset 0 1px 0 rgba(201,225,255,.16), 0 3px 0 var(--bc-edge);
+    --bc-control-bevel: inset 0 2px 0 rgba(255,255,255,.17), inset 0 -2px 0 rgba(4,12,27,.28), 0 2px 0 var(--bc-edge);
+    --bc-display-font: "Arial Black", Impact, "Segoe UI", Arial, sans-serif;
+    --bc-ui-font: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+    --bc-hud-font: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  html, body {
+    margin: 0; padding: 0; height: 100%; height: 100dvh; overflow: hidden;
+    background: #14161a; color: #f5f6f8;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    touch-action: manipulation;
+  }
+  #wechatGate:not([hidden]) ~ * { display: none !important; }
+  #wechatGate:not([hidden]) {
+    display: flex; block-size: 100%; overflow: auto; text-align: center;
+    padding: 20px;
+    padding: max(16px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+             max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+  #wechatGate > div { margin: auto; inline-size: 100%; max-inline-size: 24rem; min-inline-size: 0; }
+  #wechatGate h1 { margin: 0; font-size: clamp(1.5rem, 6.8vw, 2rem); line-height: 1.25; }
+  #wechatGate p { margin: 12px 0 24px; font-size: 1rem; line-height: 1.65; color: #c0c4cb; }
+  #wechatUrl, #wechatGate button {
+    inline-size: 100%; min-block-size: 48px; padding: 12px; border-radius: 10px; font: inherit;
+  }
+  #wechatUrl {
+    display: block; resize: none; line-height: 1.4; field-sizing: content; max-block-size: 7.5em;
+    background: #1c1f26; border: 1px solid #494d55; color: inherit; text-align: center;
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
+  #wechatUrl:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  #wechatGate button {
+    margin-block-start: 12px; border: 0; background: #fff; color: #111317; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #wechatGate button:hover { background: #e7eaef; }
+  #wechatGate button:active { background: #cdd2da; }
+  #wechatCopyStatus { margin-block-start: 12px; min-block-size: 1.5em; font-size: .875rem; line-height: 1.5; }
+  @media (max-height: 380px) {
+    #wechatGate h1 { font-size: 1.375rem; }
+    #wechatGate p { margin: 6px 0 12px; }
+  }
+  /* Immediate matte-carbon shell & splash before scripts finish loading (zero FOUC) */
+  body:not(.ui-ready) #hint,
+  body:not(.ui-ready) #stats,
+  body:not(.ui-ready) #hud,
+  body:not(.ui-ready) #hotbar,
+  body:not(.ui-ready) #crosshair {
+    opacity: 0;
+    pointer-events: none;
+  }
+  #bootSplash {
+    position: fixed; inset: 0; z-index: 30;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+    background: #14161a;
+    color: #f5f6f8;
+    transition: opacity .24s ease, visibility .24s ease;
+  }
+  body.ui-ready #bootSplash { opacity: 0; visibility: hidden; pointer-events: none; }
+  .boot-mark {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    padding: 0 24px; text-align: center;
+  }
+  .boot-mark h1 {
+    margin: 0; font: 700 clamp(28px, 4.5vw, 42px)/1.1 "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    letter-spacing: -.02em;
+  }
+  .boot-mark span {
+    font: 500 13px/1.3 "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    color: rgba(245, 246, 248, .58);
+  }
+  .boot-track {
+    width: min(260px, 72vw); height: 3px; border-radius: 99px; background: rgba(255, 255, 255, .14); overflow: hidden;
+  }
+  .boot-fill {
+    height: 100%; width: 12%; background: #ffffff; border-radius: 99px; transition: width .15s ease-out;
+  }
+  #bootStatus {
+    font: 500 12px/1.2 "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    color: rgba(245, 246, 248, .62);
+  }
+  #app { position: fixed; inset: 0; }
+  #app canvas { display: block; width: 100%; height: 100%; }
+
+  #vignette {
+    position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.26) 100%);
+  }
+
+  #crosshair {
+    position: fixed; left: 50%; top: 50%; width: 20px; height: 20px;
+    margin: -10px 0 0 -10px; pointer-events: none; opacity: 1; z-index: 2;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ""; position: absolute; background: #f5fbff;
+    box-shadow: 0 0 0 1px rgba(5,12,18,.9);
+  }
+  #crosshair::before { left: 9px; top: 0; width: 2px; height: 20px; }
+  #crosshair::after { left: 0; top: 9px; width: 20px; height: 2px; }
+  body:not(.scoped) #crosshair { display: block; visibility: visible !important; opacity: 1; }
+
+  /* Open sights use the viewmodel. Only the sniper draws a screen-space reticle. */
+  #scopeOverlay {
+    --reticle-tint: #e5edf1;
+    --reticle-accent: #ff3556;
+    position: fixed; inset: 0; z-index: 3; pointer-events: none; overflow: hidden;
+    opacity: 0; visibility: hidden; background: none;
+  }
+  body.scoped #scopeOverlay { opacity: 1; visibility: visible; }
+  body.scoped #crosshair { visibility: hidden !important; opacity: 0; }
+  .scope-frame {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 120px; height: 80px; border: 0; border-radius: 0;
+    pointer-events: none; background: none;
+  }
+  /* These shapes mirror the scene-authored housings, not a fake HUD reticle.
+     Open sights have no window; reflex/hood glass remains in the actual model. */
+  .ads-window { position: absolute; inset: 12% 14% 18%; display: none; background: none; }
+  #scopeOverlay[data-view="rifle-reflex"] .ads-window { display: block; border-radius: 1px; }
+  #scopeOverlay[data-view="smg-hood"] .scope-frame {
+    clip-path: polygon(0 100%, 0 28%, 22% 0, 78% 0, 100% 28%, 100% 100%);
+  }
+  #scopeOverlay[data-view="smg-hood"] .ads-window {
+    display: block; inset: 20% 17% 17%; clip-path: polygon(0 100%, 0 24%, 20% 0, 80% 0, 100% 24%, 100% 100%);
+  }
+  #scopeOverlay[data-view="lmg-aperture"] .scope-frame {
+    clip-path: polygon(0 100%, 0 19%, 17% 0, 83% 0, 100% 19%, 100% 100%);
+  }
+  #scopeOverlay[data-view="lmg-aperture"] .ads-window {
+    display: block; inset: 13% 17% 18%; clip-path: polygon(0 100%, 0 20%, 16% 0, 84% 0, 100% 20%, 100% 100%);
+  }
+  /* Keep the continuous view behind the original layered rim. Replace the
+     corner vignette so the peripheral shade is uniform to the screen edges. */
+  #scopeOverlay.on[data-view="sniper-tube"] + #vignette { display: none; }
+  #scopeOverlay[data-view="sniper-tube"], #verdictHud { --scope-size: 90vmin; }
+  #scopeOverlay[data-view="sniper-tube"] {
+    --scope-radius: calc(var(--scope-size) / 2);
+    background: radial-gradient(circle var(--scope-interpolation, ),
+      transparent calc(var(--scope-radius) - 19px),
+      rgb(3 7 10 / 24%) calc(var(--scope-radius) - 9px),
+      #03070a var(--scope-radius), rgb(3 7 10 / 48%) 0);
+  }
+  @supports (background: radial-gradient(circle in oklab, black, white)) {
+    #scopeOverlay[data-view="sniper-tube"] { --scope-interpolation: in oklab; }
+  }
+  @supports (height: 1dvh) {
+    #scopeOverlay[data-view="sniper-tube"], #verdictHud {
+      --scope-size: min(90dvw, calc(var(--bc-play-height, 100dvh) * .9));
+    }
+  }
+  #scopeOverlay[data-view="sniper-tube"] .scope-frame {
+    width: var(--scope-size); height: var(--scope-size); border-radius: 50%;
+    border: 7px solid #101a22;
+    box-shadow: 0 0 0 1px rgba(168,186,193,.58), 0 0 0 4px #070c10,
+      0 0 0 5px rgba(126,148,155,.22), inset 0 0 0 1px rgba(201,218,220,.32),
+      inset 0 0 22px rgba(2,7,10,.4);
+  }
+  #scopeOverlay[data-view="sniper-tube"] .scope-frame::before {
+    content: ""; position: absolute; inset: 6px; border-radius: 50%;
+    border: 1px solid rgba(191,211,209,.2);
+  }
+  .scope-reticle { position: absolute; inset: 0; display: none; width: 100%; height: 100%; }
+  #scopeOverlay[data-view="sniper-tube"] .scope-reticle { display: block; }
+  .scope-reticle .scope-pattern { display: none; }
+  /* Preserve the old SVG IDs for consumers, but never draw them over irons. */
+  #scopeOverlay[data-view="sniper-tube"] .reticle-mildot { display: inline; }
+  .scope-reticle .reticle-shadow { fill: none; stroke: rgba(5,12,17,.96); stroke-width: 4.4; stroke-linejoin: round; }
+  .scope-reticle .reticle-line { fill: none; stroke: var(--reticle-tint); stroke-width: 1.5; stroke-linejoin: round; }
+  .reticle-holo .reticle-bars, .reticle-spread .reticle-line { stroke-width: 2.1; }
+  .reticle-mildot .reticle-line { stroke-width: 1.05; }
+  .reticle-mildot .reticle-shadow { stroke-width: 3.4; }
+  .scope-reticle .mil-dot {
+    fill: var(--reticle-tint); stroke: #07121a; stroke-width: 1.1; vector-effect: non-scaling-stroke;
+  }
+  .scope-reticle .scope-aimpoint {
+    fill: var(--reticle-accent); stroke: #0a151c; stroke-width: 1.2; vector-effect: non-scaling-stroke;
+  }
+  .scope-reticle .graduations {
+    font: 600 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    fill: var(--reticle-tint); stroke: #07121a; stroke-width: 2.5px; paint-order: stroke;
+  }
+  .scope-reticle .rim-index { fill: rgba(212,229,224,.48); }
+  .scope-readout {
+    position: absolute; left: 50%; top: calc(50% + min(33vmin, 160px));
+    transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 6px 12px;
+    width: max-content; max-width: calc(100vw - 32px); white-space: nowrap; line-height: 1.3;
+    color: #d5e0e7; font-size: 11px; letter-spacing: .1em; text-transform: uppercase;
+    text-shadow: 0 1px 2px #071018, 0 0 4px #071018;
+  }
+  #scopeOverlay[data-view="sniper-tube"] .scope-readout {
+    top: min(97.5%, calc(100% - 12px)); transform: translate(-50%, -50%); color: #fff;
+    text-shadow: 0 1px 2px #000, 0 0 4px #000;
+  }
+  #scopeOverlay[data-view="sniper-tube"] #scopeRole:empty { display: none; }
+  /* Leave the bottom centre to the thumb controls and the vertical line to the reticle. */
+  body.touch-playing #scopeOverlay[data-view="sniper-tube"] .scope-readout {
+    top: calc(50% + var(--scope-size) * .33 - env(safe-area-inset-bottom, 0px));
+    display: grid; grid-template-columns: 1fr 1fr; gap: 1px clamp(36px, 10vmin, 72px);
+    align-items: center; text-align: right;
+  }
+  body.touch-playing #scopeOverlay[data-view="sniper-tube"] #scopeSight {
+    grid-area: 2 / 1; padding: 0; border: 0; color: #e5edf1;
+  }
+  body.touch-playing #scopeOverlay[data-view="sniper-tube"] #scopeZoom {
+    grid-area: 1 / 2 / 3; text-align: left; font-size: 14px;
+  }
+  #scopeSight { padding-left: 12px; border-left: 1px solid rgba(196,216,223,.28); color: #a8bdc9; font-size: 10px; }
+  #scopeRole {
+    flex-basis: 100%; text-align: center; color: #bdcbd4; font-size: 10px; letter-spacing: .1em;
+    white-space: normal; text-wrap: balance;
+  }
+  #scopeWeapon { font-weight: 600; }
+  #scopeZoom { color: #82b6ff; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .08em; }
+
+  /* Optics stay below damage feedback (4), HUD (5), and hit markers / rooms (6). */
+  #stats, #hotbar, #toast { z-index: 5; }
+
+  #stats {
+    position: fixed; left: 12px; top: 12px; pointer-events: none;
+    font-size: 11px; letter-spacing: .04em; color: rgba(255,255,255,.92);
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    padding: 6px 9px; border-radius: var(--bc-radius); box-shadow: var(--bc-panel-bevel);
+    text-shadow: none; line-height: 1.5;
+    max-width: min(620px, calc(50vw - 116px)); font-variant-numeric: tabular-nums;
+  }
+
+  #hotbar {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; gap: 6px; padding: 7px;
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    border-radius: var(--bc-radius); box-shadow: var(--bc-panel-bevel); pointer-events: none;
+  }
+  .slot {
+    position: relative; width: 46px; height: 46px; border-radius: 1px;
+    background: var(--bc-surface); border: 2px solid var(--bc-line);
+    display: flex; align-items: center; justify-content: center;
+    transition: transform .09s ease, border-color .09s ease, background .09s ease;
+  }
+  .slot canvas { width: 34px; height: 34px; image-rendering: pixelated; }
+  .slot .num {
+    position: absolute; left: 4px; top: 1px; font-size: 9px;
+    color: rgba(255,255,255,.55);
+  }
+  .slot.active {
+    border-color: var(--bc-blue);
+    background: var(--bc-blue-fill);
+    transform: translateY(-4px) scale(1.04);
+  }
+
+  /* Menu screens, pages and Pause are styled by the UI system (src/89-ui-system.js). */
+
+  #toast {
+    position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%) translateY(6px);
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    padding: 7px 13px; border-radius: var(--bc-radius); font-size: 11px; letter-spacing: .08em;
+    opacity: 0; pointer-events: none; transition: opacity .25s ease, transform .25s ease;
+    box-shadow: var(--bc-panel-bevel); max-width: min(520px, calc(100vw - 32px)); text-align: center; line-height: 1.5;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .slot .count {
+    position: absolute; right: 3px; bottom: 1px; font-size: 10px; font-weight: 700;
+    color: #fff; text-shadow: 0 1px 2px #000, 0 0 3px #000;
+  }
+  .slot.empty canvas { opacity: .22; }
+  .slot.empty .count { color: rgba(255,255,255,.4); }
+
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--bc-ink); outline-offset: 3px; }
+
+  /* ---------------- shooter HUD ---------------- */
+  body.combat #hotbar { display: none; }
+  body.quick-build #hotbar { display: flex; }
+  body.combat #crosshair { width: 18px; height: 18px; margin: -9px 0 0 -9px; }
+  body.combat #crosshair::before { left: 8px; width: 2px; height: 18px; }
+  body.combat #crosshair::after { top: 8px; width: 18px; height: 2px; }
+  #hud { position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: 0; transition: opacity .25s ease; }
+  body.started #hud { opacity: 1; }
+  body.started.build #hud #weaponHud, body.started.quick-build #weaponHud { opacity: .3; }
+  body.started.build #healthWrap { opacity: .55; }
+
+  #healthWrap {
+    position: fixed; left: 18px; bottom: 18px; width: 232px;
+    padding: 9px 11px 8px; border-radius: var(--bc-radius);
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    box-shadow: var(--bc-panel-bevel);
+  }
+  #healthBar { height: 8px; border-radius: 0; background: var(--bc-line); overflow: hidden; }
+  #healthBar i {
+    display: block; height: 100%; width: 100%; border-radius: 0;
+    background: var(--bc-blue); box-shadow: none;
+    transition: width .14s ease, background .3s ease;
+  }
+  #healthBar i.low { background: var(--bc-red); box-shadow: none; }
+  #healthNum { position: absolute; right: 12px; top: 6px; font-size: 10px; font-weight: 700; letter-spacing: .1em; color: rgba(255,255,255,.85); }
+  #kd { margin-top: 6px; font-size: 9.5px; letter-spacing: .18em; color: rgba(255,255,255,.55); text-transform: uppercase; }
+
+  #weaponHud {
+    position: fixed; right: 18px; bottom: 18px; min-width: 184px; max-width: 238px; text-align: right;
+    padding: 10px 13px; border-radius: var(--bc-radius);
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    box-shadow: var(--bc-panel-bevel); transition: opacity .2s ease;
+  }
+  #weaponName { font-size: 9.5px; line-height: 1.5; letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,.72); }
+  #ammoLine { margin-top: 1px; font-size: 32px; line-height: 1; font-weight: 800; letter-spacing: .03em; text-shadow: 0 2px 8px rgba(0,0,0,.4); }
+  #ammoLine span { font-size: 14px; font-weight: 600; opacity: .55; }
+  #ammoLine.low b { color: var(--bc-red); }
+  #reloadBar { margin: 7px 0 0 auto; width: 100%; height: 3px; border-radius: 3px; background: rgba(255,255,255,.12); overflow: hidden; opacity: 0; }
+  #reloadBar.on { opacity: 1; }
+  #reloadBar i { display: block; width: 0; height: 100%; background: var(--bc-blue); box-shadow: none; }
+  #weaponDots { display: flex; gap: 4px; justify-content: flex-end; margin-top: 7px; }
+  #weaponDots > * {
+    flex: 1 1 0; min-width: 14px; max-width: 26px; height: 18px; border-radius: 3px;
+    font: inherit; font-size: 9px; line-height: 18px; text-align: center; color: rgba(255,255,255,.75);
+    background: rgba(255,255,255,.14); transition: opacity .12s ease;
+  }
+  #weaponDots > :empty { height: 3px; }
+  #weaponDots > .on { background: var(--bc-blue-fill); color: var(--bc-ink); box-shadow: none; }
+
+  /* Quick construction shares the lower HUD without covering the nine block slots. */
+  #buildHud {
+    position: fixed; left: 50%; bottom: 104px; transform: translateX(-50%);
+    display: none; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px;
+    width: min(480px, calc(100vw - 32px)); padding: 9px 13px; border-radius: var(--bc-radius);
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    box-shadow: var(--bc-panel-bevel); pointer-events: none; text-align: left; line-height: 1.5;
+  }
+  #buildHud.show { display: grid; }
+  #buildHud.ready, #buildHud.complete { border-color: var(--bc-blue); }
+  #buildPiece { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }
+  #buildCost { font-size: 11px; color: var(--bc-dim); font-variant-numeric: tabular-nums; text-align: right; }
+  #buildHint { grid-column: 1 / -1; font-size: 10.5px; color: rgba(255,255,255,.85); overflow-wrap: break-word; }
+  #buildHud.blocked { border-color: var(--bc-red); }
+  #buildHud.blocked #buildHint, #buildHud.blocked[data-reason="materials"] #buildCost { color: var(--bc-ink); }
+  #buildHud.complete #buildHint { color: var(--bc-ink); }
+  body.quick-build #toast { bottom: 208px; }
+
+  #killfeed { position: fixed; right: 14px; top: 12px; display: flex; flex-direction: column; gap: 5px; align-items: flex-end; pointer-events: none; z-index: 5; }
+  .kf {
+    padding: 5px 9px; border-radius: var(--bc-radius); font-size: 10.5px; letter-spacing: .04em;
+    background: var(--bc-panel); border: 1px solid var(--bc-line);
+    box-shadow: var(--bc-panel-bevel); animation: kfIn .18s ease-out; white-space: nowrap;
+  }
+  .kf b { color: var(--bc-ink); font-weight: 700; }
+  .kf i { color: rgba(255,255,255,.45); font-style: normal; padding: 0 6px; }
+  @keyframes kfIn { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+
+  #hitmarker { position: fixed; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; opacity: 0; pointer-events: none; z-index: 6; }
+  #hitmarker::before, #hitmarker::after {
+    content: ""; position: absolute; left: 11px; top: 0; width: 3px; height: 26px;
+    background: #ff5d5d; box-shadow: 0 0 6px rgba(0,0,0,.6); transform: rotate(45deg);
+  }
+  #hitmarker::after { transform: rotate(-45deg); }
+  #hitmarker.show { animation: hitPop .2s ease-out; }
+  @keyframes hitPop { 0% { opacity: 1; transform: scale(.55); } 100% { opacity: 0; transform: scale(1.2); } }
+
+  #roomBadge {
+    position: fixed; left: 50%; top: 12px; transform: translateX(-50%);
+    padding: 6px 12px; border-radius: var(--bc-radius); font-size: 10px; letter-spacing: .16em;
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    box-shadow: var(--bc-panel-bevel); cursor: pointer; z-index: 6; pointer-events: auto;
+    text-transform: uppercase;
+  }
+  #roomBadge.hidden { display: none; }
+  #roomBadge b { color: var(--bc-ink); letter-spacing: .22em; }
+  #roomBadge .dot { display: inline-block; width: 6px; height: 6px; border-radius: 1px; background: var(--bc-blue); margin-right: 7px; vertical-align: 1px; }
+
+  /* Hold Tab on desktop. Touch players open and dismiss the table with a tap. */
+  #scoreboard {
+    position: fixed; inset: 0; z-index: 9; display: none; align-items: center; justify-content: center;
+    padding: 24px 16px; pointer-events: none; background: rgba(4,10,16,.32);
+  }
+  #scoreboard.show { display: flex; }
+  .scoreboard-panel {
+    display: flex; flex-direction: column; width: min(800px, 100%); min-width: 0;
+    max-height: min(620px, calc(100vh - 48px)); overflow: hidden; border-radius: var(--bc-radius);
+    background: var(--bc-panel); border: 1px solid var(--bc-line-strong);
+    box-shadow: var(--bc-panel-bevel);
+  }
+  .scoreboard-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    flex: none; padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,.14);
+  }
+  .scoreboard-eyebrow { margin: 0 0 5px; color: var(--bc-dim); font-size: 9px; letter-spacing: .2em; text-transform: uppercase; }
+  #scoreboardRoom { margin: 0; font-family: var(--bc-display-font); font-size: 17px; line-height: 1.3; letter-spacing: .04em; overflow-wrap: anywhere; }
+  #scoreboardCount { flex: none; font-size: 11px; color: var(--bc-dim); font-variant-numeric: tabular-nums; }
+  .scoreboard-table-wrap { min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  #scoreboard table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; line-height: 1.5; }
+  #scoreboard .col-player { width: 26%; }
+  #scoreboard .col-character { width: 24%; }
+  #scoreboard .col-weapon { width: 20%; }
+  #scoreboard .col-stat { width: 10%; }
+  #scoreboard th, #scoreboard td { padding: 10px 12px; text-align: left; overflow-wrap: anywhere; }
+  #scoreboard th { position: sticky; top: 0; z-index: 1; background: var(--bc-surface); color: var(--bc-dim); font-size: 9px; letter-spacing: .12em; font-weight: 600; }
+  #scoreboard th:nth-child(n+4), #scoreboard td:nth-child(n+4) { text-align: right; padding-inline: 6px; font-variant-numeric: tabular-nums; }
+  #scoreboard td { border-bottom: 1px solid var(--bc-line); color: var(--bc-ink); }
+  #scoreboard tbody tr:last-child td { border-bottom: 0; }
+  #scoreboard .is-local { background: #323944; }
+  #scoreboard .is-local td:first-child { color: var(--bc-ink); font-weight: 700; }
+  #scoreboard .is-dead td { color: var(--bc-dim); }
+  #scoreboard .is-dead td:last-child { color: var(--bc-red); }
+  .scoreboard-foot {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+    flex: none; padding: 11px 20px; border-top: 1px solid var(--bc-line); color: var(--bc-dim); font-size: 10px;
+  }
+  .scoreboard-foot .local-key { color: var(--bc-ink); }
+  .scoreboard-foot kbd { padding: 1px 5px; border: 1px solid rgba(255,255,255,.24); border-radius: 4px; font: inherit; color: #f0f6fa; }
+  #scoreboardClose, .scoreboard-swipe { display: none; }
+
+  #death {
+    position: fixed; inset: 0; z-index: 13; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 6px;
+    background: radial-gradient(circle at 50% 50%, rgba(60,6,6,.32), rgba(16,3,3,.72));
+    opacity: 0; pointer-events: none; transition: opacity .25s ease;
+  }
+  #death.show { opacity: 1; }
+  #death h2 { margin: 0; font-size: clamp(30px, 6vw, 54px); letter-spacing: .18em; text-transform: uppercase; text-shadow: 0 4px 0 rgba(0,0,0,.3); }
+  #death p { margin: 0; font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: rgba(255,255,255,.75); }
+  #death b { color: var(--bc-red); }
+
+  #err {
+    position: fixed; inset: 0; z-index: 60; display: none;
+    flex-direction: column; align-items: center; justify-content: safe center; gap: 18px; padding: 30px;
+    background: #14161a; font-size: 15px; line-height: 1.7; text-align: center;
+    overflow-y: auto; overflow-wrap: anywhere; white-space: pre-line;
+  }
+  #err button {
+    flex: none; min-height: 44px; padding: 0 22px; border: 0; border-radius: 8px;
+    background: #fff; color: #111317; font: inherit; font-weight: 700; cursor: pointer;
+  }
+
+  @media (max-width: 1100px) {
+    #healthWrap { left: 14px; bottom: 14px; width: 188px; }
+    #weaponHud { right: 14px; bottom: 14px; min-width: 166px; padding: 9px 11px; }
+    #hotbar { gap: 4px; padding: 6px; }
+    .slot { width: 42px; height: 42px; }
+    .slot canvas { width: 30px; height: 30px; }
+  }
+  @media (max-width: 860px) {
+    body.build #healthWrap, body.build #weaponHud,
+    body.quick-build #healthWrap, body.quick-build #weaponHud { bottom: 88px; }
+    body.build #toast { bottom: 210px; }
+    #buildHud { bottom: 218px; }
+    body.quick-build #toast { bottom: 340px; }
+  }
+  @media (max-width: 560px) {
+    .scope-readout { max-width: calc(100vw - 24px); gap: 5px 8px; font-size: 10px; }
+    #scopeSight { padding-left: 8px; font-size: 9px; }
+    #scopeRole { font-size: 9px; }
+    #scopeZoom { font-size: 10px; }
+    #healthWrap { left: 12px; width: min(144px, calc(50vw - 20px)); }
+    #weaponHud { right: 12px; min-width: 154px; max-width: 180px; }
+    #ammoLine { font-size: 28px; }
+    #weaponDots { gap: 3px; }
+    #weaponDots > * { min-width: 12px; }
+    #buildHud { grid-template-columns: minmax(0, 1fr); }
+    #buildCost { text-align: left; }
+    #hotbar { gap: 3px; padding: 5px; }
+    .slot { width: clamp(26px, 7.6vw, 38px); height: 38px; }
+    .slot canvas { width: 75%; height: auto; }
+    #stats { max-width: calc(100vw - 24px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
+    #roomBadge { top: 50px; }
+    #killfeed { top: 88px; max-width: calc(100vw - 28px); }
+    .kf { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  }
+  @media (max-width: 480px) {
+    .scoreboard-head { padding: 12px; gap: 10px; }
+    #scoreboardRoom { font-size: 14px; }
+    #scoreboardCount { font-size: 10px; }
+    #scoreboard table { font-size: 9.5px; }
+    #scoreboard th, #scoreboard td { padding: 8px 6px; }
+    #scoreboard th { font-size: 8px; letter-spacing: .04em; }
+    #scoreboard th:nth-child(n+4), #scoreboard td:nth-child(n+4) { padding-inline: 4px; }
+    .scoreboard-foot { padding: 10px 12px; font-size: 9px; }
+  }
+  @media (max-width: 380px) {
+    body.quick-build #toast { bottom: 372px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #hint, #hud, #play, .char, .slot, #toast, #weaponHud, #weaponDots > *, #death, #scopeOverlay { transition: none; }
+    #play:hover, .char:hover { transform: none; }
+    .kf { animation: none; }
+  }
+</style>
+</head>
+<body>
+<main id="wechatGate" hidden>
+  <div>
+    <h1>请在浏览器中打开</h1>
+    <p>微信内无法启动 Blockcraft PvP。<br>请复制网址，粘贴到浏览器地址栏。</p>
+    <textarea id="wechatUrl" rows="1" dir="ltr" aria-label="游戏网址" readonly></textarea>
+    <button type="button" command="--copy" commandfor="wechatUrl">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/>
+      </svg>
+      复制网址
+    </button>
+    <div id="wechatCopyStatus" role="status"></div>
+  </div>
+</main>
+<script>
+  if (bcInWeChat) {
+    const gate = document.getElementById('wechatGate');
+    const field = document.getElementById('wechatUrl');
+    const button = gate.querySelector('button');
+    const status = document.getElementById('wechatCopyStatus');
+    field.value = bcGameUrl;
+    gate.hidden = false;
+    field.addEventListener('click', () => field.select());
+    let reset, lastMessage;
+    async function copyGameUrl() {
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(field.value);
+        copied = true;
+      } catch (e) {
+        // Some embedded browsers only allow copying the current selection.
+        field.focus();
+        field.select();
+        field.setSelectionRange(0, field.value.length);
+        try { copied = document.execCommand('copy'); } catch (err) { /* leave it selected */ }
+        if (copied) button.focus();
+      }
+      let message = '网址已复制，请粘贴到浏览器地址栏。';
+      if (!copied) message = navigator.maxTouchPoints
+        ? '自动复制失败，请长按网址手动复制。'
+        : '自动复制失败，请手动复制已选中的网址。';
+      if (message === lastMessage) message += '\u00a0';
+      status.textContent = lastMessage = message;
+      clearTimeout(reset);
+      if (copied) reset = setTimeout(() => { status.textContent = ''; }, 5000);
+    }
+    if ('CommandEvent' in window) field.addEventListener('command', copyGameUrl);
+    else button.addEventListener('click', copyGameUrl);
+  } else {
+    document.getElementById('wechatGate').remove();
+  }
+</script>
+<div id="bootSplash" aria-live="polite">
+  <div class="boot-mark">
+    <h1>Blockcraft PvP</h1>
+    <span>P2P 直连体素竞技场</span>
+  </div>
+  <div class="boot-track"><div id="bootFill" class="boot-fill"></div></div>
+  <div id="bootStatus">正在初始化引擎…</div>
+</div>
+<div id="app"></div>
+<div id="scopeOverlay" data-optic="reflex" data-view="pistol-irons" data-reticle-source="model" aria-hidden="true">
+  <div id="scopeFrame" class="scope-optic scope-frame" data-geometry-source="model">
+    <div class="ads-window" aria-hidden="true"></div>
+    <svg class="scope-reticle" viewBox="0 0 600 600" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+      <defs>
+        <path id="scopeFallback" fill="none" vector-effect="non-scaling-stroke" d="M244 300H288 M312 300H356 M300 244V288 M300 312V356" />
+        <circle id="scopeReflexRing" cx="300" cy="300" r="20" fill="none" vector-effect="non-scaling-stroke" />
+        <path id="scopeReflexIndex" fill="none" vector-effect="non-scaling-stroke" d="M300 270V275 M300 325V330 M270 300H275 M325 300H330" />
+        <circle id="scopeHoloRing" cx="300" cy="300" r="54" fill="none" vector-effect="non-scaling-stroke" />
+        <path id="scopeHoloBars" fill="none" vector-effect="non-scaling-stroke" d="M204 300H234 M366 300H396 M300 220V240 M300 360V380" />
+        <circle id="scopeSpreadRing" cx="300" cy="300" r="96" pathLength="360" stroke-dasharray="64 26" stroke-dashoffset="-13" fill="none" vector-effect="non-scaling-stroke" />
+        <path id="scopeSpreadIndex" fill="none" vector-effect="non-scaling-stroke" d="M180 300H194 M406 300H420 M300 180V194 M300 406V420" />
+        <path id="scopeChevron" fill="none" vector-effect="non-scaling-stroke" d="M278 318L300 300L322 318 M286 338L300 327L314 338 M242 318H260 M340 318H358" />
+        <path id="scopeEtching" fill="none" vector-effect="non-scaling-stroke" d="
+          M48 300H289 M311 300H552 M300 48V289 M300 311V552
+          M172 294V306 M204 296V304 M236 290V310 M268 294V306
+          M332 294V306 M364 290V310 M396 296V304 M428 294V306
+          M294 268H306 M296 236H304 M290 204H310 M296 172H304
+          M292 332H308 M288 364H312 M284 396H316 M280 428H320 M276 460H324
+          M297 348H303 M297 380H303 M297 412H303 M297 444H303" />
+        <path id="scopePrecision" fill="none" vector-effect="non-scaling-stroke" d="M300 278L322 300L300 322L278 300Z M300 244V268 M300 332V356 M244 300H268 M332 300H356" />
+        <path id="scopeSupport" fill="none" vector-effect="non-scaling-stroke" d="
+          M188 300H288 M312 300H412 M300 244V288 M300 312V476
+          M288 332H312 M278 364H322 M268 396H332 M258 428H342 M248 460H352
+          M174 272H162V328H174 M426 272H438V328H426" />
+      </defs>
+      <g class="scope-pattern reticle-default">
+        <use href="#scopeFallback" class="reticle-shadow" /><use href="#scopeFallback" class="reticle-line" />
+      </g>
+      <g class="scope-pattern reticle-reflex">
+        <use href="#scopeReflexRing" class="reticle-shadow" /><use href="#scopeReflexRing" class="reticle-line" />
+        <use href="#scopeReflexIndex" class="reticle-shadow" /><use href="#scopeReflexIndex" class="reticle-line" />
+      </g>
+      <g class="scope-pattern reticle-holo">
+        <use href="#scopeHoloRing" class="reticle-shadow" /><use href="#scopeHoloRing" class="reticle-line" />
+        <use href="#scopeHoloBars" class="reticle-shadow" /><use href="#scopeHoloBars" class="reticle-line reticle-bars" />
+      </g>
+      <g class="scope-pattern reticle-spread">
+        <use href="#scopeSpreadRing" class="reticle-shadow" /><use href="#scopeSpreadRing" class="reticle-line" />
+        <use href="#scopeSpreadIndex" class="reticle-shadow" /><use href="#scopeSpreadIndex" class="reticle-line" />
+      </g>
+      <g class="scope-pattern reticle-chevron">
+        <use href="#scopeChevron" class="reticle-shadow" /><use href="#scopeChevron" class="reticle-line" />
+      </g>
+      <g class="scope-pattern reticle-mildot">
+        <use href="#scopeEtching" class="reticle-shadow" /><use href="#scopeEtching" class="reticle-line" />
+        <circle class="mil-dot" cx="204" cy="300" r="2.6" /><circle class="mil-dot" cx="236" cy="300" r="2.6" />
+        <circle class="mil-dot" cx="268" cy="300" r="2.6" /><circle class="mil-dot" cx="332" cy="300" r="2.6" />
+        <circle class="mil-dot" cx="364" cy="300" r="2.6" /><circle class="mil-dot" cx="396" cy="300" r="2.6" />
+        <circle class="mil-dot" cx="300" cy="236" r="2.6" /><circle class="mil-dot" cx="300" cy="268" r="2.6" />
+        <g class="graduations" text-anchor="middle">
+          <text x="236" y="326">2</text><text x="364" y="326">2</text>
+          <text x="327" y="368">2</text><text x="336" y="432">4</text>
+        </g>
+      </g>
+      <g class="scope-pattern reticle-precision">
+        <use href="#scopePrecision" class="reticle-shadow" /><use href="#scopePrecision" class="reticle-line" />
+      </g>
+      <g class="scope-pattern reticle-support">
+        <use href="#scopeSupport" class="reticle-shadow" /><use href="#scopeSupport" class="reticle-line" />
+        <circle class="mil-dot" cx="266" cy="364" r="2.4" /><circle class="mil-dot" cx="334" cy="364" r="2.4" />
+        <circle class="mil-dot" cx="246" cy="428" r="2.4" /><circle class="mil-dot" cx="354" cy="428" r="2.4" />
+        <g class="graduations"><text x="340" y="368">2</text><text x="362" y="432">4</text></g>
+      </g>
+      <g class="rim-index">
+        <path d="M298 12H302V24H298Z M298 576H302V588H298Z M12 298H24V302H12Z M576 298H588V302H576Z" />
+      </g>
+      <circle class="scope-aimpoint" cx="300" cy="300" r="2.8" />
+    </svg>
+  </div>
+  <div class="scope-readout"><b id="scopeWeapon"></b><span id="scopeSight"></span><span id="scopeZoom"></span><span id="scopeRole"></span></div>
+</div>
+<div id="vignette"></div>
+<div id="crosshair"></div>
+<div id="stats">booting…</div>
+<div id="hotbar"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div id="hud" role="group" aria-label="Combat status">
+  <div id="healthWrap">
+    <div id="healthBar"><i id="healthFill"></i></div>
+    <div id="healthNum">100</div>
+    <div id="kd">0 K · 0 D</div>
+  </div>
+  <div id="weaponHud">
+    <div id="weaponName">Pistol</div>
+    <div id="ammoLine"><b id="ammoNow">12</b><span> / ∞</span></div>
+    <div id="reloadBar"><i id="reloadFill"></i></div>
+    <div id="weaponDots" role="group" aria-label="Weapons 1 through 7"></div>
+  </div>
+  <div id="buildHud" role="status" aria-live="polite" aria-atomic="true">
+    <b id="buildPiece">Wall</b>
+    <span id="buildCost"></span>
+    <span id="buildHint">Q build · 1 wall · 2 floor · 3 ramp · R rotate</span>
+  </div>
+</div>
+<div id="killfeed" role="log" aria-live="polite" aria-label="Eliminations"></div>
+<div id="hitmarker"></div>
+<div id="roomBadge" class="hidden"></div>
+<div id="death"><h2>已被淘汰</h2><p><b id="respawnIn">3</b> 秒后复活…</p></div>
+
+<div id="scoreboard" role="region" aria-label="对局计分板" aria-hidden="true">
+  <div class="scoreboard-panel">
+    <div class="scoreboard-head">
+      <div><p class="scoreboard-eyebrow">对局计分板</p><h2 id="scoreboardRoom">单人训练</h2></div>
+      <span id="scoreboardCount">1 名玩家</span>
+      <button id="scoreboardClose" type="button" class="ui-btn" aria-label="关闭计分板">关闭</button>
+    </div>
+    <div class="scoreboard-table-wrap">
+      <table aria-label="玩家战绩">
+        <colgroup>
+          <col class="col-player" /><col class="col-character" /><col class="col-weapon" />
+          <col class="col-stat" /><col class="col-stat" /><col class="col-stat" />
+        </colgroup>
+        <thead><tr>
+          <th scope="col">玩家</th><th scope="col">角色</th><th scope="col">武器</th>
+          <th scope="col">击杀</th><th scope="col">阵亡</th><th scope="col">生命</th>
+        </tr></thead>
+        <tbody id="scoreboardRows"></tbody>
+      </table>
+    </div>
+    <div class="scoreboard-foot"><span class="local-key">高亮行 · 你</span><span class="scoreboard-keys">滚轮翻页 · 松开 <kbd>Tab</kbd> 关闭</span><span class="scoreboard-swipe">上下滑动查看排名</span></div>
+  </div>
+</div>
+
+<!-- ============ Home: launch dock and room controls ============ -->
+<section id="hint" class="bc-menu ui-screen ui-home" role="region" aria-labelledby="homeTitle" aria-hidden="false">
+  <div class="ui-rail">
+    <h1 id="homeTitle" class="ui-wordmark" tabindex="-1">Blockcraft PvP</h1>
+    <div id="homeModesSlot" class="ui-modepick-slot"></div>
+    <div id="homeMatchHost" class="ui-match-host"></div>
+    <div class="ui-launch">
+      <button id="play" class="ui-cta" type="button" aria-describedby="homeLoadHint" aria-busy="true" disabled>正在生成战场…</button>
+      <progress id="homeProgress" max="100" aria-label="地图生成进度"></progress>
+      <p id="homeLoadHint" class="ui-hint">正在生成战场…</p>
+    </div>
+    <nav class="ui-menu" aria-label="主菜单">
+      <button id="menuPlaySetup" class="ui-row ui-row-profile" type="button" data-menu-open="play" data-menu-screen="play" aria-controls="playSetupScreen" aria-label="角色与对局" aria-describedby="homePlayerName homeCharacter">
+        <canvas id="homePortrait" class="ui-portrait" width="32" height="32" aria-hidden="true"></canvas>
+        <span class="ui-row-text"><strong>角色与对局</strong><span id="homePlayerName">玩家</span></span>
+        <span id="homeCharacter" hidden></span>
+      </button>
+      <button id="menuSettings" class="ui-row" data-icon="settings" type="button" data-menu-open="settings" data-menu-screen="settings">设置</button>
+    </nav>
+    <p class="ui-publisher">AiryLeea</p>
+  </div>
+
+  <aside class="ui-squad" aria-labelledby="homeRoomsTitle">
+    <button id="menuOnline" class="mc-pill" type="button" data-menu-open="online" data-menu-screen="online" aria-controls="onlineScreen">联机大厅</button>
+    <div class="ui-squad-head">
+      <h2 id="homeRoomsTitle" data-icon="friends">联机房间</h2>
+      <p class="ui-status"><span id="homeConnectionLabel">单人训练</span> <span id="homeConnectionDetail">本地战场</span></p>
+    </div>
+    <div id="homeTeams" class="ui-teams"></div>
+  </aside>
+
+  <footer class="ui-keys"><span><kbd>WASD</kbd> 移动</span><span><kbd>Shift</kbd> 冲刺</span><span><kbd>Shift</kbd> + <kbd>C</kbd> 滑铲</span><span><kbd>Tab</kbd> 计分板</span><span><kbd>Esc</kbd> 暂停</span></footer>
+</section>
+
+<!-- ============ Character and match setup over the live map ============ -->
+<section id="playSetupScreen" class="bc-menu ui-screen hidden" role="dialog" aria-modal="true" aria-labelledby="playSetupTitle" aria-hidden="true" hidden inert>
+  <div class="prep-board">
+    <header class="prep-header">
+      <button id="playSetupBack" class="prep-button" type="button" data-menu-back data-menu-screen="home">
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回
+      </button>
+      <h2 id="playSetupTitle" tabindex="-1">角色与对局</h2>
+      <div id="playSetupStatusHost"></div>
+      <button id="playSetupStart" class="ui-cta ui-cta-sm" type="button" data-menu-play disabled>开始对战</button>
+    </header>
+    <div id="playSetupContent">
+      <div id="prepModes" class="prep-side"></div>
+      <section id="characterChooser" aria-label="选择角色">
+        <div class="prep-stage">
+          <button type="button" id="characterPrev" class="prep-button" aria-label="上一个角色" aria-controls="characterModel">
+            <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+          </button>
+          <div class="prep-figure">
+            <canvas id="characterModel" width="440" height="680" aria-hidden="true"></canvas>
+            <canvas id="characterPortrait" width="32" height="32" aria-hidden="true" hidden></canvas>
+          </div>
+          <button type="button" id="characterNext" class="prep-button" aria-label="下一个角色" aria-controls="characterModel">
+            <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+          </button>
+        </div>
+        <div role="status" aria-atomic="true" class="prep-identity">
+          <p class="prep-caption"><strong id="characterSelected"></strong><span id="characterRole"></span><span id="characterIndex"></span></p>
+          <p id="characterBrief"></p>
+        </div>
+        <div class="prep-name">
+          <label for="nameInput">昵称</label>
+          <input id="nameInput" type="text" maxlength="14" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" />
+          <button id="randomName" type="button" aria-label="随机昵称" title="随机昵称">
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2c5 0 8 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3.4-1.9 4.8-4M14 9c1.2-1.8 2.5-3 4-3h3m-3-3 3 3-3 3"/></svg>
+          </button>
+        </div>
+      </section>
+      <div id="prepOptions" class="prep-side"></div>
+      <div id="chars" class="ui-roster" role="group" aria-label="角色头像"></div>
+      <p id="tiny" hidden></p>
+    </div>
+  </div>
+  <dialog id="roomTargetDialog" aria-labelledby="roomTargetTitle" closedby="any">
+    <form method="dialog">
+      <header>
+        <h3 id="roomTargetTitle"><label for="roomTargetRange">对局人数</label></h3>
+        <output id="roomTargetValue" for="roomTargetRange">10 人</output>
+      </header>
+      <p id="roomTargetNote">真人和人机的总人数，空位由人机补足。</p>
+      <input id="roomTargetRange" type="range" min="10" max="32" step="1" value="10" aria-describedby="roomTargetNote" autofocus />
+      <div class="count-limits" aria-hidden="true"><span>10</span><span>32</span></div>
+      <footer><button class="ui-btn" value="cancel">取消</button><button class="ui-btn" value="apply">确定</button></footer>
+    </form>
+  </dialog>
+</section>
+
+<section id="onlineScreen" class="bc-menu ui-screen ui-page hidden" role="dialog" aria-modal="true" aria-labelledby="onlineTitle" aria-hidden="true" hidden inert>
+  <div class="ui-sheet">
+    <header class="ui-sheet-head">
+      <button id="onlineBack" class="ui-back" type="button" data-menu-back data-menu-screen="home"><span aria-hidden="true">←</span> 返回</button>
+      <h2 id="onlineTitle" tabindex="-1">联机大厅</h2>
+      <button id="directCheck" class="ui-btn" type="button" aria-haspopup="dialog" aria-controls="directDialog">联机诊断</button>
+    </header>
+    <div class="lobby-tools">
+      <h3 id="roomListCount">在线房间</h3>
+      <label for="roomListMode">模式</label><select id="roomListMode"><option value="">全部模式</option></select>
+    </div>
+    <div class="lobby-scroll" role="region" aria-labelledby="roomListCount" tabindex="0">
+      <section id="solo31Info" hidden>
+        <h3>1 打 31</h3>
+        <p>个人混战地图 · 31 个人机同队 · 无分数上限</p>
+        <p>每次出生：飓风、天罚、破军随机抽两把 · 100 点装甲</p>
+      </section>
+      <p id="roomListStatus" role="status"></p>
+      <table id="roomListTable" aria-labelledby="roomListCount" hidden>
+        <thead><tr><th scope="col">房间</th><th scope="col">模式</th><th scope="col">场内与排队</th><th scope="col">操作</th></tr></thead>
+        <tbody id="roomListRows"></tbody>
+      </table>
+      <div id="roomListEmpty" hidden><h3></h3><p></p></div>
+      <details class="lobby-help"><summary>联机帮助</summary>
+        <p>各自用流量也可以加入同一个房间。如果直连不通，让另一位朋友也加入，游戏会比较可用线路。房主负责管理，主机负责运行对局。</p>
+        <p>有人机时可排队，按顺序顶替阵亡的人机。真人满员后停止接收新人，已排队的玩家等空位入场。</p>
+        <p>手机横屏时左手滑动移动，右手拖动瞄准；右上角可以调整按键布局。</p>
+        <p id="onlineSessionName"></p><p id="onlineSessionStatus"></p><p id="onlineHomeNote"></p>
+      </details>
+    </div>
+    <footer class="ui-sheet-foot lobby-foot">
+      <div id="homeRoomConnect" class="lobby-actions">
+        <button id="createBtn" class="ui-btn" type="button" disabled>创建房间</button>
+        <form id="roomJoinForm" novalidate>
+          <label for="roomInput">凭码加入</label>
+          <input id="roomInput" class="ui-input" type="text" maxlength="12" placeholder="房间码" autocomplete="off" autocorrect="off" enterkeyhint="go" autocapitalize="characters" spellcheck="false" aria-describedby="roomHint" />
+          <button id="onlineBtn" class="ui-btn" type="submit" disabled>加入</button>
+        </form>
+      </div>
+      <div id="homeRoomInvite" class="lobby-actions" hidden inert>
+        <span>当前房间 <code id="homeRoomCode"></code></span>
+        <button id="menuCopyRoom" class="ui-btn" type="button" disabled>复制</button>
+        <button id="lobbyPlay" class="ui-btn" type="button" data-menu-play disabled>开始对战</button>
+      </div>
+      <button id="menuLeaveRoom" class="ui-btn ui-btn-quiet" type="button" hidden disabled>离开房间</button>
+      <p id="roomHint" class="ui-hint" role="status">所有房间都公开，也可以凭房码直达。</p>
+    </footer>
+  </div>
+  <dialog id="roomSwitchDialog" aria-labelledby="roomSwitchTitle" aria-describedby="roomSwitchText">
+    <h3 id="roomSwitchTitle">切换房间？</h3><p id="roomSwitchText"></p>
+    <form method="dialog"><button class="ui-btn" value="cancel" autofocus>留在当前房间</button><button class="ui-btn" value="join">切换房间</button></form>
+  </dialog>
+  <dialog id="directDialog" aria-labelledby="directTitle">
+    <form method="dialog">
+      <h3 id="directTitle">联机诊断</h3>
+      <button type="button" class="ui-btn" id="directRepeat">重新检测</button>
+      <button class="ui-btn" autofocus>关闭</button>
+    </form>
+    <dl>
+      <dt>联机服务</dt><dd id="directSignal"></dd>
+      <dt>地址发现</dt><dd id="directStun"></dd>
+      <dt>网络类型</dt><dd id="directFamily"></dd>
+      <dt>当前房间</dt><dd id="directRoom"></dd>
+      <dt id="directSampleTitle" hidden>本局延迟</dt><dd id="directSample" hidden></dd>
+      <dt id="directLoadTitle" hidden>同步状态</dt><dd id="directLoad" hidden></dd>
+      <dt id="directRateTitle" hidden>实时同步</dt><dd id="directRate" hidden></dd>
+      <dt id="directSaveTitle" hidden>恢复准备</dt><dd id="directSave" hidden></dd>
+      <dt id="directRecoveryTitle" hidden>上次恢复</dt><dd id="directRecovery" hidden></dd>
+    </dl>
+    <p id="directAdvice" role="status"></p>
+  </dialog>
+</section>
+
+<section id="settingsMenu" class="bc-menu ui-screen ui-page hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" aria-hidden="true" hidden inert>
+  <div class="ui-sheet">
+    <header class="ui-sheet-head">
+      <button id="settingsBack" class="ui-back" type="button" data-settings-back data-menu-screen="home"><span aria-hidden="true">←</span> <span id="settingsBackLabel">返回</span></button>
+      <h2 id="settingsTitle" tabindex="-1">设置</h2>
+    </header>
+    <nav id="settingsTabs" class="ui-tabs" role="tablist" aria-label="设置分类">
+      <button id="settingsTabAim" type="button" role="tab" aria-selected="true" aria-controls="settingsAim" data-settings-tab="aim">瞄准</button>
+      <button id="settingsTabReticle" type="button" role="tab" aria-selected="false" aria-controls="settingsReticle" tabindex="-1" data-settings-tab="reticle">准星</button>
+      <button id="settingsTabAudio" type="button" role="tab" aria-selected="false" aria-controls="settingsAudio" tabindex="-1" data-settings-tab="audio">音频</button>
+      <button id="settingsTabControls" type="button" role="tab" aria-selected="false" aria-controls="settingsControls" tabindex="-1" data-settings-tab="controls">按键</button>
+      <button id="settingsTabBoss" type="button" role="tab" aria-selected="false" aria-controls="settingsBoss" tabindex="-1" data-settings-tab="boss">老板键</button>
+    </nav>
+    <div class="ui-sheet-body">
+      <section id="settingsAim" class="bc-settings-panel" role="tabpanel" aria-labelledby="settingsTabAim"></section>
+      <section id="settingsReticle" class="bc-settings-panel" role="tabpanel" aria-labelledby="settingsTabReticle" hidden inert></section>
+      <section id="settingsAudio" class="bc-settings-panel" role="tabpanel" aria-labelledby="settingsTabAudio" hidden inert>
+        <section id="voiceSettings" aria-labelledby="voiceTitle">
+          <h3 id="voiceTitle" class="bcs-label">游戏语音</h3>
+          <div class="bc-media-row">
+            <span id="voiceModeLabel">开麦方式</span>
+            <div class="bcs-seg" role="group" aria-labelledby="voiceModeLabel">
+              <button type="button" id="voiceHold">按住说话</button>
+              <button type="button" id="voiceToggle">点按开关</button>
+            </div>
+          </div>
+          <label class="bcs-gesture" for="voiceListen">
+            <span class="bcs-gesture-copy">收听语音<span class="bcs-note">队友发言和全房发言</span></span>
+            <input id="voiceListen" type="checkbox" role="switch" checked /><span class="bcs-switch" aria-hidden="true"></span>
+          </label>
+          <p id="voiceHelp" class="bcs-note"></p>
+        </section>
+      </section>
+      <section id="settingsControls" class="bc-settings-panel" role="tabpanel" aria-labelledby="settingsTabControls" hidden inert>
+        <div class="ui-controls ui-controls-touch">
+          <section><h3>移动与视角</h3><dl>
+            <dt>左手</dt><dd>拖动摇杆移动，向前推满冲刺</dd>
+            <dt>右手</dt><dd>在空白处滑动转向</dd>
+            <dt>跳跃</dt><dd>轻点跳起，趴着时只起身</dd>
+            <dt>外骨骼机甲</dt><dd>穿戴后长按跳跃喷气上升，松开下落。每次最多 3 秒，落地补满</dd>
+            <dt>蹲/趴/铲</dt><dd>单击蹲下，双击趴下，再点起身。移动时长按滑铲</dd>
+            <dt>拟态</dt><dd>点「拟态」变成方块，上下滑动右侧材质栏切换外观。空中再点跳跃可隐身滑翔。点「解除」恢复人形</dd>
+          </dl></section>
+          <section><h3>战斗</h3><dl>
+            <dt>开火</dt><dd id="touchFireHelp">按住连续开火</dd>
+            <dt>开镜</dt><dd id="touchAimHelp">轻点开镜，再点关镜</dd>
+            <dt>换弹</dt><dd>点右下角的换弹键</dd>
+            <dt>切枪</dt><dd>点底部的武器名称</dd>
+            <dt>投掷物</dt><dd>点按拿出，再点切换。按住开火预览，松手投掷，点「收回」取消</dd>
+            <dt>语音</dt><dd>点「队伍」或「全房」直接说话，点另一个切换，点亮着的键关麦</dd>
+          </dl></section>
+          <section><h3>右上角工具栏</h3><dl>
+            <dt>暂停</dt><dd>打开菜单和设置</dd>
+            <dt>计分板</dt><dd>点开查看，滑动翻页</dd>
+            <dt>视角</dt><dd>切换第一、第三人称</dd>
+            <dt>调布局</dt><dd>拖动按键，调整大小和透明度</dd>
+          </dl></section>
+        </div>
+        <div class="ui-controls ui-controls-keys">
+          <section><h3>移动</h3><dl>
+            <dt><kbd>W A S D</kbd></dt><dd>移动</dd><dt><kbd>Space</kbd></dt><dd>跳跃（长按更高）</dd>
+            <dt><kbd>Shift</kbd></dt><dd>按住冲刺</dd><dt><kbd>C</kbd> / <kbd>Ctrl</kbd></dt><dd>下蹲，冲刺时点按滑铲</dd>
+            <dt><kbd>Z</kbd></dt><dd>趴下或起身，趴着时按空格只起身</dd>
+            <dt>外骨骼机甲</dt><dd>穿戴后长按空格喷气上升，松开下落。每次最多 3 秒，落地补满</dd>
+            <dt><kbd>E</kbd></dt><dd>拟态角色变成方块，滚轮切换材质。空中再按空格可隐身滑翔。按 E 恢复人形</dd>
+          </dl></section>
+          <section><h3>战斗</h3><dl>
+            <dt>左键</dt><dd>射击 / 按住预览，松开投掷</dd><dt>右键</dt><dd>开镜 / 收回投掷物</dd><dt><kbd>R</kbd></dt><dd>换弹</dd><dt><kbd>1</kbd> / <kbd>2</kbd></dt><dd>切换枪械</dd><dt><kbd>3</kbd></dt><dd>拿出或切换投掷物</dd>
+          </dl></section>
+          <section><h3>视角与对局</h3><dl>
+            <dt><kbd>T</kbd></dt><dd>开麦说话</dd>
+            <dt><kbd>Y</kbd></dt><dd>切换队伍和全房，保持开关麦状态</dd>
+            <dt><kbd>V</kbd></dt><dd>第一 / 第三人称</dd><dt><kbd>Tab</kbd></dt><dd>计分板（按住）</dd><dt><kbd>M</kbd></dt><dd>静音</dd><dt><kbd>P</kbd></dt><dd>复制房间码</dd><dt><kbd>Esc</kbd></dt><dd>暂停 / 返回</dd>
+          </dl></section>
+        </div>
+      </section>
+      <section id="settingsBoss" class="bc-settings-panel" role="tabpanel" aria-labelledby="settingsTabBoss" hidden inert>
+        <label class="bcs-gesture" for="bossEnabled">
+          <span class="bcs-gesture-copy">启用老板键<span class="bcs-note">一键关麦、静音游戏并全屏播放本地视频</span></span>
+          <input id="bossEnabled" type="checkbox" role="switch" /><span class="bcs-switch" aria-hidden="true"></span>
+        </label>
+        <div id="bossOptions" hidden>
+          <div class="bc-media-row">
+            <div class="bc-media-copy"><h3>本地视频</h3><p class="bcs-note" id="bossFileInfo" role="status"></p></div>
+            <input id="bossFile" type="file" accept="video/*" aria-label="选择本地视频" hidden />
+            <button type="button" class="ui-btn" id="bossImport">导入视频</button>
+            <button type="button" class="ui-btn" id="bossRemove" hidden>删除</button>
+          </div>
+          <div class="bc-media-row">
+            <span id="bossFitLabel">画面</span>
+            <div class="bcs-seg" role="group" aria-labelledby="bossFitLabel">
+              <button type="button" id="bossContain" aria-pressed="true">完整显示</button>
+              <button type="button" id="bossCover" aria-pressed="false">铺满屏幕</button>
+            </div>
+          </div>
+          <div id="bossShortcut" class="bc-media-row" hidden>
+            <div class="bc-media-copy"><h3>电脑快捷键</h3><p id="bossBindHint" class="bcs-note" role="status"></p></div>
+            <button id="bossBind" class="ui-btn" type="button" aria-describedby="bossBindHint"></button>
+          </div>
+          <p class="bcs-note"><span id="bossTouchHint" hidden>点换弹左侧的老板键播放，三指双击画面返回。</span>视频从前半段随机开始，带原声循环播放。返回后需手动开麦。</p>
+        </div>
+      </section>
+    </div>
+    <footer class="ui-sheet-foot"><p id="settingsSaveStatus" class="ui-hint" role="status" aria-live="polite">设置自动保存在本地。</p><button id="settingsDone" class="ui-btn" type="button" data-settings-back data-menu-screen="home">完成</button></footer>
+  </div>
+</section>
+
+<!-- ============ Pause ============ -->
+<section id="pauseMenu" class="bc-menu ui-screen ui-pause hidden" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" aria-hidden="true" hidden inert>
+  <div class="ui-pause-card">
+    <header class="ui-pause-head">
+      <h2 id="pauseTitle" tabindex="-1">已暂停</h2>
+      <p id="pauseContext">当前对局</p>
+      <div class="ui-pause-score"><span id="pauseTeam"></span><span id="pauseScore"></span></div>
+    </header>
+    <div class="ui-pause-actions"><button id="pauseResume" class="ui-cta" type="button" aria-describedby="pauseInputHint" disabled>继续游戏</button><button id="pauseTouchLayout" class="ui-btn ui-touch-only" type="button">自定义触控布局</button><button id="pauseSettings" class="ui-btn" type="button" data-menu-open="settings" data-menu-screen="settings">设置</button><button id="pauseRoom" class="ui-btn" type="button" data-menu-open="online" data-menu-screen="online" hidden>房间与邀请码</button><button id="pauseHome" class="ui-btn ui-btn-quiet" type="button" data-menu-home data-menu-screen="home">返回大厅</button></div>
+    <div id="pauseTeams" class="ui-teams-slot"></div>
+    <p id="pauseInputHint" class="ui-hint" role="status" aria-live="polite">按 Esc 也可直接返回战斗。</p><p id="pauseSessionNote" class="ui-hint">返回大厅将保留当前地图与个人设置。</p>
+  </div>
+</section>
+
+<div id="roomNotices"></div>
+<div id="voiceHud" hidden><span id="voiceSelf" role="status" aria-atomic="true"></span><span id="voiceSpeaker"></span></div>
+<div id="err" role="alert"></div>
+<dialog id="bossScreen" closedby="none" aria-label="本地视频"></dialog>
+
+<!-- Under file://, inject both classic CC0 audio scripts synchronously.
+     Over HTTP/HTTPS, they load lazily AFTER the lobby opens so weak-network users
+     save ~976 KB of blocking first-load transfer and fall back cleanly to built-in
+     synthesized audio until decoding finishes. -->
+<script>
+  if (bcInWeChat) {
+    document.body.replaceChildren(document.getElementById('wechatGate'));
+  } else if (location.protocol === 'file:') {
+    document.write('<scr' + 'ipt src="assets/audio/weapon-samples.js"></scr' + 'ipt>');
+    document.write('<scr' + 'ipt src="assets/audio/sfx-bank.js"></scr' + 'ipt>');
+  }
+</script>
+
+<script>
+  function showBootError(message) {
+    const el = document.getElementById('err');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = '重新加载';
+    retry.addEventListener('click', () => location.reload());
+    el.replaceChildren(message, retry);
+    el.style.display = 'flex';
+  }
+
+  /* Only surface a stall alert after a generous timeout for slow links (45 s). */
+  if (!bcInWeChat) setTimeout(function () {
+    if (!window.__blockcraftStarted && !document.getElementById('err').firstChild) {
+      showBootError('资源加载超时，请检查网络后重试。');
+    }
+  }, 45000);
+</script>
+
+
+
+<script type="module">
+/* Blockcraft PvP — weak-network self-hosted boot loader.
+   - Loads Three.js, WASM kernel and the single precompressed game bundle (`bundles/game.<ver>.js`)
+     exclusively from this origin with real byte-level download progress and automatic retries.
+   - Development loads src/ directly over HTTP or file://.
+   - Registers `sw.js` so repeat visits launch offline-first with zero server round-trips.
+   - Lazily fetches recorded audio banks after entering the lobby (skipped under Save-Data). */
+
+if (!bcInWeChat) {
+const bootFill = document.getElementById('bootFill');
+const bootStatus = document.getElementById('bootStatus');
+const setBoot = (pct, msg) => {
+  if (bootFill) bootFill.style.width = Math.max(6, Math.min(100, pct)) + '%';
+  if (bootStatus && msg) bootStatus.textContent = msg;
+};
+
+const SOURCES = [
+  '04-runtime.js',
+  '01-wasm-bridge.js',
+  '00-core.js',
+  '03-weapon-rules.js',
+  '03-throw-rules.js',
+  '05-settings.js',
+  '10-textures.js',
+  '20-world.js',
+  '21-structures.js',
+  '15-modes.js',
+  '22-physics.js',
+  '30-meshing.js',
+  '31-mesh-jobs.js',
+  '39-roles.js',
+  '40-characters.js',
+  '41-graphics.js',
+  '44-dragon-rules.js',
+  '45-dragons.js',
+  '46-riding.js',
+  '47-dragon-life.js',
+  '48-outline.js',
+  '49-pvp-core.js',
+  '49a-stance.js',
+  '50-player.js',
+  '52-jetpack.js',
+  '53-ground-marker.js',
+  '55-building.js',
+  '58-killcam.js',
+  '59-airdrop-art.js',
+  '59a-airdrop-fx.js',
+  '60-combat.js',
+  '61-spawn-shield.js',
+  '61-throwables.js',
+  '61b-throw-view.js',
+  '62-combat-fx.js',
+  '63-player-feedback.js',
+  '64-feedback-vfx.js',
+  '65-destruction.js',
+  '70-inventory.js',
+  '80-input.js',
+  '82-touch.js',
+  '83-boss-key.js',
+  '85-scoreboard.js',
+  '86-hud.js',
+  '87-minimap.js',
+  '88-menu.js',
+  '89-ui-system.js',
+  '89a-ui-remaster.js',
+  '89b-match-wheel.js',
+  '90-net.js',
+  '90a-room-combat.js',
+  '91-room.js',
+  '91a-room-simulation.js',
+  '91b-room-shots.js',
+  '91c-room-lobby.js',
+  '91d-direct.js',
+  '91e-room-voice.js',
+  '91f-stream.js',
+  '91g-checkpoint.js',
+  '91h-coordinator.js',
+  '91i-routes.js',
+  '91j-quorum.js',
+  '91k-distribution.js',
+  '92-sync.js',
+  '92a-live-balance.js',
+  '93-connection.js',
+  '93a-direct-check.js',
+  '94-audio.js',
+  '94a-voice.js',
+  '95-bots.js',
+  '95a-airdrop.js',
+  '95c-verdict.js',
+  '95b-airdrop-view.js',
+  '95d-verdict-view.js',
+  '95e-forms.js',
+  '95f-exosuit.js',
+  '95g-rockets.js',
+  '95h-rocket-view.js',
+  '96-match-end.js',
+  '96a-solo31.js',
+  '97-updates.js',
+  '99-boot.js'
+];
+
+const ASSET_VER = '20261229-104';
+const production = false;
+// The hit receipt layout must match on every peer in a development room.
+window.BC_ASSET_VER = production ? ASSET_VER : 'dev-2';
+if (!production && document.documentElement.hasAttribute('data-local')) {
+  SOURCES.splice(-1, 0, 'local-extension.js');
+}
+const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
+
+// Cache activation is not a game-version decision. A paused player can still
+// own the simulation or a queue seat. The resident shell owns all transitions.
+if (!production && isHttp && navigator.serviceWorker?.controller) {
+  const reg = await navigator.serviceWorker.getRegistration('./');
+  if (reg?.active?.scriptURL === new URL('./sw.js', location.href).href && await reg.unregister()) {
+    location.reload();
+  }
+}
+if (production && isHttp && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (ev) => {
+    if (ev.data?.type === 'bc-release-available') window.BC?.api?.updates?.check();
+  });
+  navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).then((reg) => {
+    window.BC_SW_REGISTRATION = reg;
+  }).catch(() => {});
+}
+
+async function fetchWithRetry(url, tries = 3) {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 18000 + i * 8000) : 0;
+    try {
+      const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      clearTimeout(timer);
+      if (res.ok || (res.status >= 400 && res.status < 500)) return res;
+      lastErr = new Error('HTTP ' + res.status);
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+    }
+    if (i + 1 < tries) {
+      setBoot(16 + i * 6, '网络较慢，正在重试连接 (' + (i + 2) + '/' + tries + ')…');
+      await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+    }
+  }
+  throw lastErr || new Error('fetch failed: ' + url);
+}
+
+async function readTextWithProgress(res, onProgress) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text();
+    onProgress(text.length, text.length);
+    return text;
+  }
+  const total = Number(res.headers.get('content-length')) || 0;
+  const reader = res.body.getReader();
+  const dec = new TextDecoder('utf-8');
+  let received = 0;
+  let out = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    out += dec.decode(value, { stream: true });
+    onProgress(received, total);
+  }
+  out += dec.decode();
+  return out;
+}
+
+setBoot(12, '正在连接服务器下载核心资源…');
+
+// Optional network settings must finish before the classic game scripts run.
+const configPromise = loadClassicTag('net-config.js').catch(() => {});
+const wasmPromise = (async () => {
+  try {
+    if (typeof WebAssembly === 'undefined' || !isHttp) return null;
+    const res = await fetchWithRetry('assets/wasm/blockcraft_wasm.wasm', 2);
+    if (!res.ok) return null;
+    if (typeof WebAssembly.instantiateStreaming === 'function') {
+      try {
+        const { instance, module } = await WebAssembly.instantiateStreaming(res.clone(), {});
+        window.__bcWasmModule = module;
+        return instance;
+      } catch (eStream) { /* fall through to ArrayBuffer */ }
+    }
+    const bytes = await res.arrayBuffer();
+    const { instance, module } = await WebAssembly.instantiate(bytes, {});
+    window.__bcWasmModule = module;
+    return instance;
+  } catch (e) {
+    return null;
+  }
+})();
+
+// Strictly self-hosted Three.js on origin with retry (no third-party CDN calls)
+const threePromise = (async () => {
+  for (let i = 0; i < 3; i++) {
+    try {
+      await loadClassicTag('./assets/vendor/three.js' + (i ? '?r=' + i : ''));
+      if (window.THREE) return window.THREE;
+    } catch (e) {
+      if (i + 1 < 3) await new Promise((r) => setTimeout(r, 800 * (i + 1)));
+    }
+  }
+  return null;
+})();
+
+let threeDone = false;
+threePromise.then((m) => {
+  threeDone = !!m;
+  if (threeDone) setBoot(Math.max(36, parseFloat(bootFill?.style.width) || 0), null);
+});
+
+// Single precompressed bundle (one request in release mode)
+const bundlePromise = !production || !isHttp ? null : (async () => {
+  try {
+    const res = await fetchWithRetry('bundles/game.' + ASSET_VER + '.js', 3);
+    if (!res.ok) return null;
+    return await readTextWithProgress(res, (got, total) => {
+      // Because browsers expose decompressed chunk bytes while Content-Length may be compressed,
+      // estimate against the expected ~1.65 MB uncompressed bundle when got > total.
+      const denom = total && got <= total ? total : 1680000;
+      const frac = Math.min(1, got / denom);
+      const pct = 18 + Math.round(frac * 58) + (threeDone ? 6 : 0);
+      setBoot(Math.min(84, pct), '正在加载游戏核心 ' + Math.round(frac * 100) + '%');
+    });
+  } catch (err) {
+    return null;
+  }
+})();
+
+const [THREE, wasmInst, bundleCode] = await Promise.all([threePromise, wasmPromise, bundlePromise, configPromise]);
+
+if (!THREE) {
+  showBootError('无法加载 3D 渲染引擎。\n请检查网络后重试。');
+  throw new Error('three.js failed to load');
+}
+
+// A slow transfer can still finish after the timeout message appeared.
+document.getElementById('err').style.display = 'none';
+window.THREE = THREE;
+window.__bcWasmRaw = wasmInst;
+window.__blockcraftStarted = true;
+setBoot(86, '正在初始化战场…');
+
+function loadClassicTag(src) {
+  return new Promise((resolve, reject) => {
+    const tag = document.createElement('script');
+    tag.src = src;
+    tag.async = false;
+    tag.onload = resolve;
+    tag.onerror = () => reject(new Error('无法加载 ' + src));
+    document.head.appendChild(tag);
+  });
+}
+
+function scheduleLazyAudio() {
+  if (!isHttp) return;
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (conn && conn.saveData) return; // Respect OS/browser data-saver mode; synthesized SFX remain active.
+  const trigger = async () => {
+    const packs = ['assets/audio/weapon-samples.js', 'assets/audio/sfx-bank.js'];
+    for (const url of packs) {
+      try {
+        await loadClassicTag(url);
+        if (window.BC && window.BC.api && window.BC.api.audio && typeof window.BC.api.audio.reloadSamples === 'function') {
+          window.BC.api.audio.reloadSamples();
+        }
+      } catch (e) { /* keep synthesized fallback quietly on drop */ }
+    }
+  };
+  const start = () => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => { trigger(); }, { timeout: 2500 });
+    else setTimeout(trigger, 600);
+  };
+  if (window.BC && typeof window.BC.whenReady === 'function') window.BC.whenReady(start);
+  else setTimeout(start, 1500);
+}
+
+try {
+  if (bundleCode) {
+    const marker = /\/\*<<<BC_SCRIPT_CHUNK:([^>]+)>>>\*\/\r?\n/g;
+    const chunks = [];
+    let match;
+    while ((match = marker.exec(bundleCode))) {
+      chunks.push({ file: match[1], start: marker.lastIndex, headerStart: match.index });
+    }
+    if (chunks.length) {
+      for (let i = 0; i < chunks.length; i++) {
+        const end = i + 1 < chunks.length ? chunks[i + 1].headerStart : bundleCode.length;
+        const tag = document.createElement('script');
+        tag.textContent = bundleCode.slice(chunks[i].start, end) + '\n//# sourceURL=src/' + chunks[i].file;
+        document.head.appendChild(tag);
+      }
+    } else {
+      const tag = document.createElement('script');
+      tag.textContent = bundleCode + '\n//# sourceURL=bundles/game.' + ASSET_VER + '.js';
+      document.head.appendChild(tag);
+    }
+  } else if (production) {
+    throw new Error('无法加载发行包，请通过 HTTP 访问完整的 dist 目录');
+  } else if (isHttp) {
+    // Development always uses the current source files.
+    const codes = new Array(SOURCES.length);
+    let cursor = 0, done = 0;
+    const worker = async () => {
+      while (cursor < SOURCES.length) {
+        const idx = cursor++;
+        const res = await fetchWithRetry('src/' + SOURCES[idx] + '?v=' + ASSET_VER, 3);
+        if (!res.ok) throw new Error('HTTP ' + res.status + ' loading src/' + SOURCES[idx]);
+        codes[idx] = await res.text();
+        done++;
+        setBoot(20 + Math.round((done / SOURCES.length) * 65), '正在加载模块 ' + done + '/' + SOURCES.length);
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    for (let i = 0; i < SOURCES.length; i++) {
+      const tag = document.createElement('script');
+      tag.textContent = codes[i] + '\n//# sourceURL=src/' + SOURCES[i];
+      document.head.appendChild(tag);
+    }
+  } else {
+    for (const file of SOURCES) {
+      await loadClassicTag('src/' + file);
+    }
+  }
+  scheduleLazyAudio();
+} catch (err) {
+  showBootError('游戏模块加载失败：' + String(err.message || err));
+  throw err;
+}
+} // !bcInWeChat
+</script>
+</body>
+</html>

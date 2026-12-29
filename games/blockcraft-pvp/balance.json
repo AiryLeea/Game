@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "revision": 4,
+  "weapons": {
+    "pistol":  { "damage": 30,  "head": 2,   "range": 90,  "full": 15, "retain": 0.4,  "rpm": 360, "reload": 1.15, "spread": 0.008, "adsSpread": 0.42,  "recoil": 0.026 },
+    "rifle":   { "damage": 23,  "head": 1.6, "range": 130, "full": 30, "retain": 0.65, "rpm": 640, "reload": 1.85, "spread": 0.014, "adsSpread": 0.36,  "recoil": 0.013 },
+    "shotgun": { "damage": 26,  "head": 2,   "range": 18,  "full": 6,  "retain": 0.4,  "rpm": 75,  "reload": 2.35, "spread": 0.06,  "adsSpread": 0.72,  "recoil": 0.07 },
+    "smg":     { "damage": 15,  "head": 1.4, "range": 70,  "full": 12, "retain": 0.4,  "rpm": 880, "reload": 1.45, "spread": 0.023, "adsSpread": 0.48,  "recoil": 0.01 },
+    "sniper":  { "damage": 115, "head": 2,   "range": 180, "full": 80, "retain": 0.8,  "rpm": 42,  "reload": 2.8,  "spread": 0.032, "adsSpread": 0.025, "recoil": 0.095 },
+    "lmg":     { "damage": 28,  "head": 1.4, "range": 145, "full": 35, "retain": 0.65, "rpm": 660, "reload": 3.2,  "spread": 0.017, "adsSpread": 0.5,   "recoil": 0.016 },
+    "dmr":     { "damage": 44,  "head": 1.8, "range": 150, "full": 50, "retain": 0.8,  "rpm": 240, "reload": 2.2,  "spread": 0.006, "adsSpread": 0.2,   "recoil": 0.03 },
+    "burst":   { "damage": 30,  "head": 1.5, "range": 120, "full": 25, "retain": 0.65, "rpm": 800, "reload": 2,    "spread": 0.012, "adsSpread": 0.38,  "recoil": 0.012 }
+  }
+}

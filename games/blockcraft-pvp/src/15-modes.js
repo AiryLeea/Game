@@ -1,0 +1,1893 @@
+/* Blockcraft Battle Ground — Game modes, team scoring, seeded arenas and world re-rolls.
+   15-modes.js
+   Classic script. Loads AFTER 20-world.js (terrain helpers) and BEFORE 30-meshing.js.
+   Owns BC.api.modes and BC.api.world. No DOM, audio or input work happens here.
+
+   Network handoff (90-net.js / 92-sync.js own transport and validation):
+   - Publish net.hostId (or BC.api.net.hostId) and net.id before receiving config.
+     Missing authority locks configuration; this module never self-elects.
+   - After validating match/seed, call modes.receiveConfig({mode, seed,
+     generation?, epoch?},
+     hostId). Its Promise settles after the world is ready; then replay ONLY the
+     matching world's edits. Do not also call the legacy ensureSeed path.
+   - Send local matchConfigChanged({mode, seed}) to every peer/late joiner. A
+     received config updates persistence/HUD/loadouts but never echoes this event.
+   - Route accepted deaths through addKillFeed once. Its confirmed killfeed hook
+     carries {killerId, victimId, confirmed:true, killId, mode, seed}; an explicit
+     authoritative:true is also accepted. personalKill is real self credit, not
+     prediction. Actual predicted/localKill/optimistic feedback never scores.
+     Tokens must identify one death across all peers.
+   - worldWillReset({mode, seed}) precedes clearing voxels. Cancel old edit flushes,
+     discard stale world packets/retained edits, and gate gameplay on worldBusy. */
+'use strict';
+
+/* ---------------- mode table ---------------- */
+/* Optional per-mode rules (all read by the room authority as well):
+   gravity  : player gravity multiplier (client physics)
+   ladder   : Gun Game: each kill advances you to the next weapon */
+// Strong guns first and the hardest last, so a leader has to earn the win.
+const MODES_GUN_LADDER = BC_WEAPON_RULES.modes.gungame;
+function MODES_scale() {
+  return BC.flags.roundScale || 1;
+}
+function MODES_syncScale(value) {
+  if(!Number.isInteger(value)||value<1||value>4||value===MODES_scale())return;
+  BC.flags.roundScale=value;
+  BC.emit('matchScale',value);
+}
+function MODES_scaleLocked(){
+  return !!(BC.flags.scaleLocked||MODES_scores.red||MODES_scores.blue||MODES_winnerId!=null);
+}
+const MODES = Object.freeze([
+  Object.freeze({
+    id: 'tdm', name: '团队死斗', short: '死斗',
+    desc: '红蓝对抗 · 每命双枪 · 先达 40 击杀',
+    teams: true, weapons: null, arenaRadius: null, locked: false,
+    get scoreToWin(){return 40*MODES_scale()}, respawnMs: 3200
+  }),
+  Object.freeze({
+    id: 'ffa', name: '个人混战', short: '混战',
+    desc: '各自为战 · 每命双枪 · 先达 20 击杀',
+    teams: false, weapons: null, arenaRadius: null, locked: false,
+    get scoreToWin(){return 20*MODES_scale()}, respawnMs: 3200
+  }),
+  Object.freeze({
+    id: 'gungame', name: '军备竞赛', short: '军备',
+    desc: `每次击杀换枪 · 通关 ${MODES_GUN_LADDER.length} 把获胜`,
+    teams: false, weapons: null, ladder: MODES_GUN_LADDER, arenaRadius: 60, locked: true,
+    scoreToWin: MODES_GUN_LADDER.length, respawnMs: 2600
+  }),
+  Object.freeze({
+    id: 'lockdown', name: '禁区突围', short: '突围',
+    desc: '红蓝近距交火 · 先达 25 击杀',
+    teams: true, weapons: BC_WEAPON_RULES.modes.lockdown,
+    arenaRadius: 36, locked: true, get scoreToWin(){return 25*MODES_scale()}, respawnMs: 3200
+  }),
+  Object.freeze({
+    id: 'moon', name: '低重力空战', short: '低重力',
+    desc: '45% 重力 · 红蓝对抗 · 先达 30 击杀',
+    teams: true, weapons: null, gravity: 0.45, arenaRadius: 72, locked: true,
+    get scoreToWin(){return 30*MODES_scale()}, respawnMs: 3200
+  })
+]);
+
+const MODES_BY_ID = Object.create(null);
+for (let MODES_i = 0; MODES_i < MODES.length; MODES_i++) MODES_BY_ID[MODES[MODES_i].id] = MODES[MODES_i];
+
+/* ---------------- live state ---------------- */
+let MODES_activeDef = MODES_BY_ID[MODES_initialId()] || MODES[0];
+let MODES_activeId = MODES_activeDef.id;
+let MODES_localTeam = null;
+let MODES_teamMap = new Map();
+const MODES_nameTeams = new Map();
+let MODES_teamSelf = '';
+let MODES_teamCount = -1;
+let MODES_teamDirty = true;
+let MODES_rosterQueued = false;
+let MODES_roomKey = 'offline';
+const MODES_seenKills = new Set();
+const MODES_recentKills = new Map();
+const MODES_ffaKills = new Map();
+const MODES_ffaNames = new Map();
+let MODES_winner = null;
+let MODES_winnerId = null;
+let MODES_round = 0;
+let MODES_matchStarted = 0;
+let MODES_pending = false;
+const MODES_scores = { red: 0, blue: 0 };
+let MODES_settingsWriting = 0;
+SEED = MODES_initialSeed();
+let MODES_targetMode = MODES_activeId;
+let MODES_targetSeed = SEED >>> 0;
+let MODES_configSerial = 0;
+let MODES_targetSerial = 0;
+let MODES_lastConfigPromise = Promise.resolve();
+let MODES_wireConfig = null;
+let MODES_wireApplied = null;
+let MODES_localWorldCommit = null;
+let MODES_receivedRoom = '';
+let MODES_loadoutKey = null;
+let MODES_loadoutFx = null;
+let MODES_loadoutFxKey = null;
+const MODES_readyWaiters = [];
+
+/* Arena state is one stable object: physics may cache the reference. */
+const MODES_arena = {
+  active: false,
+  cx: Math.floor(WORLD / 2),
+  cz: Math.floor(WORLD / 2),
+  radius: 0,
+  floor: 0,
+  contains: function (x, z) {
+    const dx = Number(x) - MODES_arena.cx, dz = Number(z) - MODES_arena.cz;
+    if (!Number.isFinite(dx) || !Number.isFinite(dz)) return false;
+    if (!MODES_arena.active) return true;
+    // Thick voxel walls have inward diagonal corners; leave standing/boosted
+    // bodies clear of those corners, not merely clear of the ideal circle.
+    const limit = Math.max(0, MODES_arena.radius - 2.6);
+    return dx * dx + dz * dz <= limit * limit;
+  },
+  clamp: function (pos, extra) {
+    if (!MODES_arena.active || !pos) return false;
+    const dx = Number(pos.x), dz = Number(pos.z);
+    if (!Number.isFinite(dx) || !Number.isFinite(dz)) return false;
+    const margin = Number(extra);
+    const limit = Math.max(0, MODES_arena.radius - 2.6 -
+      (Number.isFinite(margin) ? Math.max(0, margin) : 0));
+    const ox = dx - MODES_arena.cx, oz = dz - MODES_arena.cz;
+    const dist = Math.hypot(ox, oz);
+    if (dist <= limit) return false;
+    if (dist < 0.0001) { pos.x = MODES_arena.cx + limit; pos.z = MODES_arena.cz; return true; }
+    pos.x = MODES_arena.cx + (ox / dist) * limit;
+    pos.z = MODES_arena.cz + (oz / dist) * limit;
+    return true;
+  }
+};
+
+/* ---------------- arena build bookkeeping ---------------- */
+let MODES_centreCache = null;
+const MODES_ledger = [];
+const MODES_SPAWN_NEAR = 22;      // closer than this to an enemy is never chosen unless forced
+const MODES_SPAWN_IDEAL = 50;     // a short run from the fight
+const MODES_SPAWN_TRIES = 12;
+let MODES_ledgerSeed = -1;
+let MODES_generationSeen = -1;
+let MODES_builtKey = '';
+let MODES_arenaSeed = -1;
+let MODES_pads = { red: null, blue: null };
+const MODES_gates = [];
+let MODES_visualGroup = null;
+let MODES_beaconGeo = null;
+let MODES_redBeaconMat = null, MODES_blueBeaconMat = null;
+let MODES_ringRedMat = null, MODES_ringBlueMat = null;
+let MODES_spawnSerial = 0;
+
+/* ---------------- helpers ---------------- */
+function MODES_initialId() {
+  let value = null;
+  try {
+    if (BC.settings) {
+      if (typeof BC.settings.get === 'function') value = BC.settings.get('mode');
+      if (value == null) value = BC.settings.mode;
+    }
+  } catch (e) { value = null; }
+  if (value == null) {
+    try { value = localStorage.getItem('blockcraft.mode'); } catch (e) { value = null; }
+  }
+  return (typeof value === 'string' && MODES_BY_ID[value]) ? value : 'tdm';
+}
+
+function MODES_normalizeSeed(value) {
+  const fallback = 20261104;
+  if (typeof value === 'number') {
+    if (!isFinite(value)) return fallback;
+    return Math.trunc(value) >>> 0;
+  }
+  const text = value == null ? '' : String(value).trim();
+  if (!text) return fallback;
+  if (/^-?\d+$/.test(text)) {
+    const n = Number(text);
+    if (isFinite(n)) return Math.trunc(n) >>> 0;
+  }
+  let h = 0;
+  try { h = (BC && typeof BC.hashSeed === 'function') ? BC.hashSeed(text) : 0; } catch (e) { h = 0; }
+  if (!h) {
+    h = 2166136261 >>> 0;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function MODES_initialSeed() {
+  // Mirror core's precedence, but preserve explicit zero in queries and storage.
+  let value = null;
+  try {
+    if (typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
+      const params = new URLSearchParams(location.search);
+      if (params.has('seed')) return MODES_normalizeSeed(params.get('seed'));
+    }
+  } catch (e) { /* location is optional in reduced builds */ }
+  try { value = localStorage.getItem('blockcraft.seed'); } catch (e) { /* file:// */ }
+  if (value != null && String(value).trim() !== '') return MODES_normalizeSeed(value);
+  try {
+    if (BC.settings) {
+      value = typeof BC.settings.get === 'function' ? BC.settings.get('seed') : BC.settings.seed;
+    }
+  } catch (e) { value = null; }
+  return MODES_normalizeSeed(value == null ? SEED : value);
+}
+
+function MODES_newSeed() {
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function') {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return buf[0] >>> 0;
+    }
+  } catch (e) { /* fall back when crypto is unavailable */ }
+  return Math.floor(Math.random() * 4294967296) >>> 0;
+}
+
+function MODES_localId() {
+  try {
+    if (typeof net !== 'undefined' && net && (net.online || net.mode) &&
+        net.id != null && net.id !== '') return 'n:' + String(net.id);
+  } catch (e) { /* 90-net.js not loaded yet */ }
+  let name = '玩家';
+  try { if (typeof playerName === 'string' && playerName) name = playerName; } catch (e) { /* 50-player.js not loaded yet */ }
+  return 'l:' + name;
+}
+
+function MODES_rosterIds() {
+  const ids = [MODES_localId()];
+  try {
+    // Offline, net.players holds the bots.
+    if (typeof net !== 'undefined' && net &&
+        net.players && typeof net.players.forEach === 'function') {
+      net.players.forEach(function (_record, id) {
+        if (id == null || id === '') return;
+        const key = 'n:' + String(id);
+        if (ids.indexOf(key) < 0) ids.push(key);
+      });
+    }
+  } catch (e) { /* late file */ }
+  return ids;
+}
+
+function MODES_rosterSize() {
+  try {
+    if (typeof net !== 'undefined' && net && net.players) return net.players.size;
+  } catch (e) { /* late script */ }
+  return 0;
+}
+
+function MODES_isLocal(id, name) {
+  if (id != null && id !== '') {
+    const key = String(id), self = MODES_localId();
+    // An explicit remote id wins over a coincidentally identical display name.
+    return key === self || key === self.slice(2);
+  }
+  try {
+    if (name != null && typeof playerName === 'string' && String(name) === playerName) return true;
+  } catch (e) { /* ignore */ }
+  return false;
+}
+
+function MODES_clampScores() {
+  const red = Number(MODES_scores.red), blue = Number(MODES_scores.blue);
+  const cap=MODES_activeDef.endless?Number.MAX_SAFE_INTEGER:9999;
+  MODES_scores.red = isFinite(red) ? Math.max(0, Math.min(cap, Math.floor(red))) : 0;
+  MODES_scores.blue = isFinite(blue) ? Math.max(0, Math.min(cap, Math.floor(blue))) : 0;
+}
+
+/* ---------------- room authority ---------------- */
+function MODES_sessionInfo() {
+  let n = null, api = null, snapshot = null;
+  try { if (typeof net !== 'undefined' && net) n = net; } catch (e) { /* late script */ }
+  try { if (BC.api && BC.api.net) api = BC.api.net; } catch (e) { /* optional bridge */ }
+  if (!n && api && typeof api.syncState === 'function') {
+    try { snapshot = api.syncState(); } catch (e) { /* disconnected */ }
+  }
+  const state = n || snapshot || api || {};
+  const mode = state.mode || null;
+  const online = !!state.online;
+  const inRoom = online || mode === 'mqtt';
+  const idValue = state.id != null ? state.id : state.localId;
+  const id = idValue == null ? '' : String(idValue);
+  let host = state.hostId != null ? state.hostId : state.host;
+  if (host == null && api) host = api.hostId != null ? api.hostId : api.host;
+  const hostId = (typeof host === 'string' || typeof host === 'number') ? String(host) : '';
+  const room = state.room == null ? '' : String(state.room);
+  const epoch = typeof state.epoch === 'string' ? state.epoch : '';
+  const generation = Number.isSafeInteger(state.generation) ? state.generation : 0;
+  return {
+    inRoom: inRoom, online: online, id: id, hostId: hostId,
+    pending: !!state.configPending, generation: generation, epoch: epoch,
+    key: inRoom ? String(mode || 'room') + '|' + room + '|' + id + '|' +
+      String(state.session == null ? '' : state.session) + '|' + epoch : 'offline'
+  };
+}
+
+function MODES_canConfigure() {
+  const session = MODES_sessionInfo();
+  return !session.inRoom || !!(session.online && !session.pending && session.id &&
+    session.hostId && session.id === session.hostId);
+}
+
+function MODES_config() {
+  return { mode: MODES_activeId, seed: SEED >>> 0 };
+}
+
+function MODES_configError(message, code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function MODES_authority(by, received) {
+  const session = MODES_sessionInfo();
+  const sender = by == null ? '' : String(by);
+  if (session.inRoom) {
+    if (received) {
+      if (!session.hostId || sender !== session.hostId) {
+        throw MODES_configError('Match configuration did not come from the room host.', 'BC_NOT_HOST');
+      }
+    } else if (!MODES_canConfigure()) {
+      throw MODES_configError('Only the room host can change the mode or map seed.', 'BC_NOT_HOST');
+    }
+  } else if (received && sender) {
+    throw MODES_configError('The room was left before its configuration arrived.', 'BC_STALE_CONFIG');
+  }
+  return { session: session.key, received: !!received, by: sender };
+}
+
+function MODES_checkAuthority(authority) {
+  const session = MODES_sessionInfo();
+  if (session.key !== authority.session) {
+    throw MODES_configError('The room changed while configuration was queued.', 'BC_STALE_CONFIG');
+  }
+  if (authority.received) MODES_authority(authority.by, true);
+  else if (session.inRoom && (!session.online || !session.id || session.id !== session.hostId)) {
+    throw MODES_configError('Room authority changed while configuration was queued.', 'BC_NOT_HOST');
+  }
+  // configPending locks NEW controls, not an already-authorized local job
+  // queued behind the host's earlier acknowledged generation.
+}
+
+function MODES_denyConfig(error) {
+  MODES_restoreSettings();
+  try { BC.emit('matchConfigDenied', error); } catch (e) { /* optional HUD feedback */ }
+}
+
+function MODES_emitConfig(fullWorld) {
+  const session = MODES_sessionInfo();
+  MODES_localWorldCommit = fullWorld && session.inRoom
+    ? { session: session.key, mode: MODES_activeId, seed: SEED >>> 0 } : null;
+  try { BC.emit('matchConfigChanged', MODES_config()); } catch (e) { /* transport owns delivery */ }
+}
+
+/* ---------------- teams ---------------- */
+function MODES_addTeamName(name, team) {
+  if (name == null || name === '') return;
+  const key = String(name);
+  if (MODES_nameTeams.has(key) && MODES_nameTeams.get(key) !== team) MODES_nameTeams.set(key, null);
+  else if (!MODES_nameTeams.has(key)) MODES_nameTeams.set(key, team);
+}
+
+function MODES_assignTeams() {
+  const def = MODES_activeDef || MODES[0];
+  MODES_teamMap = new Map();
+  MODES_nameTeams.clear();
+  MODES_teamSelf = MODES_localId();
+  MODES_teamCount = MODES_rosterSize();
+  MODES_teamDirty = false;
+  if (!def.teams) { MODES_localTeam = null; return null; }
+  const online = MODES_onlineTeams();
+  const sorted = MODES_rosterIds().sort();
+  for (let i = 0; i < sorted.length; i++) {
+    const key = sorted[i];
+    const raw = key.slice(2);
+    // Online, the room authority owns team membership (sticky, switchable).
+    // Offline there is only the local player and practice bots.
+    const team = online ? netTeamFor(raw) : def.endless
+      ? (key===MODES_teamSelf?'red':'blue') : (i % 2 === 0) ? 'red' : 'blue';
+    if (!team) continue;
+    MODES_teamMap.set(key, team);
+    if (raw) MODES_teamMap.set(raw, team);
+  }
+  // Keep names separate from ids; duplicate display names cannot overwrite a
+  // real roster id or turn an enemy into a teammate.
+  try {
+    if (typeof net !== 'undefined' && net && net.players && typeof net.players.forEach === 'function') {
+      net.players.forEach(function (record, id) {
+        if (!record || !record.name || id == null) return;
+        const team = MODES_teamMap.get('n:' + String(id)) || MODES_teamMap.get(String(id));
+        if (team) MODES_addTeamName(record.name, team);
+      });
+    }
+    if (typeof playerName === 'string' && playerName) {
+      const local = MODES_teamMap.get(MODES_localId());
+      if (local) MODES_addTeamName(playerName, local);
+    }
+  } catch (e) { /* roster is optional */ }
+  MODES_localTeam = MODES_teamMap.get(MODES_localId()) || null;
+  return MODES_localTeam;
+}
+
+function MODES_syncTeams() {
+  const def = MODES_activeDef || MODES[0];
+  if (!def.teams) {
+    if (MODES_localTeam !== null) MODES_localTeam = null;
+    return null;
+  }
+  const self = MODES_localId();
+  if (MODES_onlineTeams()) {
+    // Cheap and always current: switches apply without waiting for a roster.
+    MODES_localTeam = netTeamFor(net.id);
+    if (MODES_teamDirty || self !== MODES_teamSelf || MODES_rosterSize() !== MODES_teamCount) MODES_assignTeams();
+    return MODES_localTeam;
+  }
+  if (MODES_teamDirty || self !== MODES_teamSelf || MODES_rosterSize() !== MODES_teamCount ||
+      !MODES_teamMap.has(self)) MODES_assignTeams();
+  else MODES_localTeam = MODES_teamMap.get(self) || MODES_localTeam;
+  return MODES_localTeam;
+}
+
+function MODES_onlineTeams() {
+  try {
+    return typeof net !== 'undefined' && net && net.online && net.id && typeof netTeamFor === 'function';
+  } catch (e) { return false; }
+}
+
+function MODES_teamFor(id) {
+  const def = MODES_activeDef || MODES[0];
+  if (!def.teams || id == null || id === '') return null;
+  const key = String(id);
+  if (MODES_onlineTeams()) {
+    const raw = key.indexOf('n:') === 0 ? key.slice(2) : key;
+    if (raw === net.id || /^[\w-]{1,40}$/.test(raw)) {
+      const team = netTeamFor(raw);
+      if (raw === net.id) MODES_localTeam = team;
+      if (team || net.authPlayers.has(raw)) return team;
+    }
+  }
+  MODES_syncTeams();
+  if (MODES_teamMap.has(key)) return MODES_teamMap.get(key);
+  return MODES_nameTeams.has(key) ? MODES_nameTeams.get(key) : null;
+}
+
+/* ---------------- scoring ---------------- */
+function MODES_refreshFfaScores() {
+  let self = 0, opponent = 0;
+  MODES_ffaKills.forEach(function (count, id) {
+    if (MODES_isLocal(id, MODES_ffaNames.get(id))) self = Math.max(self, count);
+    else opponent = Math.max(opponent, count);
+  });
+  MODES_scores.red = self;
+  MODES_scores.blue = opponent;
+}
+
+function MODES_setFfaScore(id, name, count) {
+  if (!id || !Number.isSafeInteger(count) || count < 1 || count > 999999 ||
+      count < (MODES_ffaKills.get(id) || 0)) return;
+  MODES_ffaKills.set(id, count);
+  MODES_ffaNames.set(id, name);
+  if (MODES_winnerId == null && count >= MODES_activeDef.scoreToWin) {
+    MODES_winnerId = id;
+    MODES_winner = MODES_isLocal(id, name) ? 'red' : 'blue';
+  }
+}
+
+// Called only after the network accepted this generation's scores and roster.
+function MODES_syncRoomScores(scores, players) {
+  if (MODES_activeDef.teams) {
+    MODES_scores.red = scores.red;
+    MODES_scores.blue = scores.blue;
+    for (const team of ['red', 'blue']) {
+      if (MODES_winnerId == null && scores[team] >= MODES_activeDef.scoreToWin) {
+        MODES_winner = MODES_winnerId = team;
+      }
+    }
+  } else {
+    for (const p of players.values()) MODES_setFfaScore(p.id, p.name, p.kills);
+    MODES_refreshFfaScores();
+  }
+}
+
+function MODES_recordKill(killerId, killerName, victimId, victimName, info) {
+  info = info || {};
+  if (info.weapon === 'airdrop' || info.environment) return false;
+  const confirmed = info.confirmed === true || info.authoritative === true;
+  // UI prediction must not consume a token or suppress the later real death.
+  // personalKill is deliberately absent: confirmed personal eliminations score.
+  if (info.predicted || info.localKill || info.optimistic || info.confirmed === false ||
+      (info.authoritative === false && !confirmed)) return false;
+  if (MODES_worldBusy || MODES_queued > 0 || (BC.flags && BC.flags.worldBusy)) return false;
+  if (info.mode != null && info.mode !== MODES_activeId) return false;
+  if (info.seed != null && (!Number.isInteger(info.seed) || (info.seed >>> 0) !== (SEED >>> 0))) return false;
+  if (MODES_winnerId != null) return false;
+  MODES_syncTeams();
+  const token = info.killId != null ? info.killId
+    : (info.killToken != null ? info.killToken : info.eventId);
+  const tokenKey = (typeof token === 'string' || (typeof token === 'number' && Number.isFinite(token)))
+    ? String(token) : '';
+  const hasKiller = killerId != null && killerId !== '';
+  const hasVictim = victimId != null && victimId !== '';
+  const session = MODES_sessionInfo();
+  if (session.inRoom &&
+      (session.pending || !confirmed || !tokenKey || !hasKiller || !hasVictim)) return false;
+  if (MODES_wireConfig && MODES_wireConfig.session === session.key &&
+      ((info.generation != null && info.generation !== MODES_wireConfig.generation) ||
+       (info.epoch != null && info.epoch !== MODES_wireConfig.epoch))) return false;
+  if (tokenKey.length > 256 || (tokenKey && MODES_seenKills.has(tokenKey))) return false;
+  if (hasKiller && hasVictim && String(killerId) === String(victimId)) return false;
+  if ((!hasKiller || !hasVictim) && killerName && victimName && killerName === victimName) return false;
+  if (!hasKiller && !killerName) return false;
+
+  const def = MODES_activeDef || MODES[0];
+  let killerTeam = null;
+  if (def.teams) {
+    // A roster change can rebalance teams between the death and its receipt.
+    // Prefer the authority's teams AT THE DEATH over a newer local assignment.
+    killerTeam = confirmed && (info.killerTeam === 'red' || info.killerTeam === 'blue')
+      ? info.killerTeam : MODES_teamFor(hasKiller ? killerId : killerName);
+    if (!killerTeam) return false;
+    if (hasVictim || victimName) {
+      const victimTeam = confirmed && (info.victimTeam === 'red' || info.victimTeam === 'blue')
+        ? info.victimTeam : MODES_teamFor(hasVictim ? victimId : victimName);
+      if (victimTeam && victimTeam === killerTeam) return false;
+    }
+  }
+
+  if (tokenKey) {
+    // Keep every accepted token for this round rather than evicting old tokens
+    // and allowing a replay to score. Normal score-to-win rounds are tiny.
+    if (MODES_seenKills.size >= 4096) {
+      if(!def.endless)return false;
+      MODES_seenKills.delete(MODES_seenKills.values().next().value);
+    }
+    MODES_seenKills.add(tokenKey);
+  } else {
+    // Legacy offline callers have no authority token. This fallback is never
+    // used online, and never merges two distinct authoritative death tokens.
+    const pair = JSON.stringify([hasKiller ? String(killerId) : killerName,
+      hasVictim ? String(victimId) : victimName]);
+    let now;
+    try { now = typeof BC.now === 'function' ? BC.now() : Date.now(); }
+    catch (e) { now = Date.now(); }
+    const seenAt = MODES_recentKills.get(pair);
+    if (seenAt != null && now >= seenAt && now - seenAt < 2600) return false;
+    MODES_recentKills.set(pair, now);
+    if (MODES_recentKills.size > 128) MODES_recentKills.delete(MODES_recentKills.keys().next().value);
+  }
+
+  MODES_clampScores();
+  if (def.teams) {
+    // The versioned room score can precede the feed event for this same kill.
+    if (session.inRoom && info.authoritative && Number.isSafeInteger(info.scoreSeq)) return true;
+    MODES_scores[killerTeam] += 1;
+    if (MODES_scores[killerTeam] >= def.scoreToWin) {
+      MODES_winner = killerTeam;
+      MODES_winnerId = killerTeam;
+    }
+  } else {
+    const id = hasKiller ? String(killerId)
+      : (MODES_isLocal(null, killerName) ? MODES_localId() : 'name:' + String(killerName));
+    const count = session.inRoom && info.authoritative && Number.isSafeInteger(info.killerKills)
+      ? info.killerKills : (MODES_ffaKills.get(id) || 0) + 1;
+    MODES_setFfaScore(id, killerName, count);
+    MODES_refreshFfaScores();
+  }
+  MODES_clampScores();
+  return true;
+}
+
+function MODES_resetMatch() {
+  if (!MODES_canConfigure()) return MODES_matchState();
+  const session = MODES_sessionInfo();
+  if (session.inRoom) {
+    // A room round reset must invalidate authoritative kills/edits for every
+    // peer, not merely zero the host's local scoreboard.
+    if (session.generation > 0 && !MODES_queued && !MODES_worldBusy) {
+      MODES_regenerate(SEED).catch(MODES_denyConfig);
+    }
+    return MODES_matchState();
+  }
+  MODES_beginRound();
+  MODES_syncTeams();
+  return MODES_matchState();
+}
+
+function MODES_matchState() {
+  const def = MODES_activeDef || MODES[0];
+  MODES_syncTeams();
+  if (!def.teams) MODES_refreshFfaScores();
+  MODES_clampScores();
+  return {
+    mode: def.id,
+    name: def.name,
+    short: def.short,
+    teams: !!def.teams,
+    weapons: def.weapons,
+    red: MODES_scores.red,
+    blue: MODES_scores.blue,
+    selfTeam: MODES_localTeam,
+    scoreToWin: def.endless?null:def.scoreToWin,
+    endless: !!def.endless,
+    timeLeft: null,
+    seed: SEED >>> 0,
+    winner: MODES_winner,
+    winnerId: MODES_winnerId,
+    round: MODES_round | 0
+  };
+}
+
+/* ---------------- weapons ---------------- */
+function MODES_ladderWeapon() {
+  let count = 0;
+  try { count = typeof kills === 'number' ? kills : 0; } catch (e) { /* combat not loaded yet */ }
+  return BC_WEAPON_RULES.rung(count);
+}
+
+function MODES_allowedWeapons() {
+  const def = MODES_activeDef || MODES[0];
+  if (def.ladder) return [MODES_ladderWeapon()];
+  return def.weapons || null;
+}
+
+function MODES_canUseWeapon(id) {
+  if (BC_WEAPON_RULES.relic(id)) return !MODES_activeDef.ladder && typeof gun !== 'undefined' && gun.slots.includes(id);
+  const allowed = MODES_allowedWeapons();
+  return typeof id === 'string' && !!BC_WEAPON_RULES.byId[id] && (!allowed || allowed.includes(id));
+}
+
+function MODES_applyLoadout() {
+  const allowed = MODES_allowedWeapons();
+  const key = allowed ? allowed.join('|') : '*';
+  try {
+    // Roster/status refreshes must not keep forcing a legal selected weapon back
+    // to the first gun. Invalidate combat's cached rules only when rules change.
+    if (MODES_loadoutKey !== key && typeof combatOnLoadoutChanged === 'function') {
+      combatOnLoadoutChanged();
+      MODES_loadoutKey = key;
+    }
+    if (allowed && typeof WEAPONS !== 'undefined' && typeof selectWeapon === 'function' &&
+        typeof currentWeapon === 'function') {
+      const current = currentWeapon();
+      const id = current && current.id ? current.id : null;
+      if (!id || !MODES_canUseWeapon(id)) {
+        for (let i = 0; i < WEAPONS.length; i++) {
+          if (allowed.indexOf(WEAPONS[i].id) >= 0) { selectWeapon(i); break; }
+        }
+      }
+    }
+  } catch (e) { /* combat not loaded yet */ }
+  try {
+    const fx = BC.api && BC.api.combatFx;
+    if (fx && typeof fx.setLoadout === 'function' &&
+        (MODES_loadoutFx !== fx || MODES_loadoutFxKey !== key)) {
+      fx.setLoadout(allowed ? allowed.slice() : null);
+      MODES_loadoutFx = fx;
+      MODES_loadoutFxKey = key;
+    }
+  } catch (e) { /* ignore */ }
+  return allowed;
+}
+
+/* ---------------- deterministic arena centre ---------------- */
+function MODES_centre() {
+  if (MODES_centreCache && MODES_centreCache.seed === SEED) return MODES_centreCache;
+  const mid = Math.floor(WORLD / 2);
+  let best = null, bestScore = Infinity;
+  // Always choose for the largest supported ring so switching restricted modes
+  // on the same seed uses one stable centre. Broaden the search, not the terrain.
+  const margin = Math.max(...MODES.map((def) => def.arenaRadius || 0)) + 2;
+  for (let ring = 0; ring <= 17; ring++) {
+    const radius = ring * 4;
+    const steps = ring === 0 ? 1 : Math.min(24, 6 + ring * 2);
+    for (let s = 0; s < steps; s++) {
+      const ang = (s / steps) * Math.PI * 2 + ring * 0.37;
+      const x = Math.round(mid + Math.cos(ang) * radius);
+      const z = Math.round(mid + Math.sin(ang) * radius);
+      if (x < margin || z < margin || x > WORLD - margin - 1 || z > WORLD - margin - 1) continue;
+      const h = terrainHeight(x, z);
+      if (!isFinite(h) || h <= SEA + 2) continue;
+      let lo = h, hi = h, water = 0;
+      for (let a = 0; a < 12; a++) {
+        const aa = (a / 12) * Math.PI * 2;
+        for (let rr = 12; rr <= 54; rr += 14) {
+          const hh = terrainHeight(Math.round(x + Math.cos(aa) * rr), Math.round(z + Math.sin(aa) * rr));
+          if (hh < lo) lo = hh;
+          if (hh > hi) hi = hh;
+          if (hh <= SEA) water++;
+        }
+      }
+      let score = (hi - lo) * 12 + water * 45 + Math.abs(h - (SEA + 14)) * 0.4 + radius * 0.15;
+      let tooClose = false;
+      try {
+        if (typeof villageSites !== 'undefined' && villageSites && villageSites.length) {
+          for (let v = 0; v < villageSites.length; v++) {
+            const site = villageSites[v];
+            if (!site) continue;
+            const d = Math.hypot(site.x - x, site.z - z);
+            if (d < 34) { tooClose = true; break; }
+      // Prefer a perimeter outside villages. Where that is impossible, the
+      // temporary arena overlay is reversible down to each voxel.
+            if (d < 81) score += 10000 + (81 - d) * 100;
+          }
+        }
+      } catch (e) { /* ignore */ }
+      if (tooClose) continue;
+      if (score < bestScore) { bestScore = score; best = { x: x, z: z, h: h }; }
+    }
+  }
+  if (!best) {
+    // Dry central candidates may all be unsuitable. A village-free wet site
+    // can still support deterministic raised pads without deleting any houses.
+    for (let x = margin; x < WORLD - margin; x += 4) {
+      for (let z = margin; z < WORLD - margin; z += 4) {
+        if (MODES_nearVillage(x - 4, z - 4) || MODES_nearVillage(x + 4, z - 4) ||
+            MODES_nearVillage(x - 4, z + 4) || MODES_nearVillage(x + 4, z + 4)) continue;
+        const h = terrainHeight(x, z);
+        if (!Number.isFinite(h)) continue;
+        const score = Math.hypot(x - mid, z - mid) + Math.max(0, SEA + 3 - h) * 20;
+        if (score < bestScore) { bestScore = score; best = { x: x, z: z, h: h }; }
+      }
+    }
+    if (!best) {
+      const h = terrainHeight(mid, mid);
+      best = { x: mid, z: mid, h: isFinite(h) ? h : SEA + 8 };
+    }
+  }
+  MODES_centreCache = { seed: SEED, x: best.x, z: best.z, h: best.h };
+  return MODES_centreCache;
+}
+
+/* ---------------- arena editing ---------------- */
+const MODES_dirtyChunks = new Set();
+let MODES_meshJob = null;
+let MODES_worldBusy = false;
+let MODES_queued = 0;
+let MODES_prepared = false;
+let MODES_worldReadySeen = !!(typeof BC !== 'undefined' && BC && BC.readyFired);
+let MODES_worldQueue = Promise.resolve();
+
+function MODES_nearVillage(x, z) {
+  try {
+    if (typeof villageSites === 'undefined' || !villageSites || !villageSites.length) return false;
+    for (let i = 0; i < villageSites.length; i++) {
+      const site = villageSites[i];
+      if (!site) continue;
+      // Houses extend up to 15m from their site, plus roof/palm overhangs.
+      if (Math.hypot(site.x - x, site.z - z) < 27) return true;
+    }
+  } catch (e) { /* world not generated yet */ }
+  return false;
+}
+
+function MODES_markDirty(x, z) {
+  if (typeof chunkMeshes === 'undefined' || !chunkMeshes.size) return;
+  // Only boundary cells dirty neighbouring chunks (including diagonal AO).
+  for (let cx = Math.floor((x - 1) / CHUNK); cx <= Math.floor((x + 1) / CHUNK); cx++)
+    for (let cz = Math.floor((z - 1) / CHUNK); cz <= Math.floor((z + 1) / CHUNK); cz++)
+      if (cx >= 0 && cz >= 0 && cx < CHUNKS && cz < CHUNKS) MODES_dirtyChunks.add(cz * CHUNKS + cx);
+}
+
+function MODES_flushDirty() {
+  if (!MODES_dirtyChunks.size) return;
+  const list = [];
+  MODES_dirtyChunks.forEach(function (key) { list.push(key); });
+  MODES_dirtyChunks.clear();
+  if (typeof chunkMeshes === 'undefined' || !chunkMeshes || !chunkMeshes.size) return;
+  if (typeof rebuildChunk !== 'function') return;
+  if (BC.api.meshJobs?.enabled && MODES_worldBusy) {
+    MODES_meshJob = BC.api.meshJobs.rebuild(list);
+    return;
+  }
+  for (let i = 0; i < list.length; i++) {
+    try { rebuildChunk(list[i] % CHUNKS, Math.floor(list[i] / CHUNKS)); } catch (e) { /* mesh race */ }
+  }
+}
+
+// A full arena floor can exceed the old 40k edit cap. Pack the voxel index
+// and prior byte together and undo in reverse, including repeated edits.
+function MODES_edit(x, y, z, type) {
+  if (x < 0 || z < 0 || x >= WORLD || z >= WORLD || y < 1 || y >= HEIGHT) return false;
+  const old = getBlock(x, y, z);
+  if (old === type) return false;
+  MODES_ledger.push((blockIndex(x, y, z) << 8) | old);
+  setBlock(x, y, z, type);
+  MODES_markDirty(x, z);
+  return true;
+}
+
+function MODES_restoreLedger() {
+  if (MODES_ledgerSeed === SEED) {
+    for (let i = MODES_ledger.length - 1; i >= 0; i--) {
+      const entry = MODES_ledger[i], index = entry >>> 8;
+      const x = index % WORLD, z = Math.floor(index / WORLD) % WORLD;
+      setBlock(x, Math.floor(index / (WORLD * WORLD)), z, entry & 255);
+      MODES_markDirty(x, z);
+    }
+  }
+  MODES_discardLedger();
+}
+
+function MODES_discardLedger() {
+  MODES_ledger.length = 0;
+  MODES_ledgerSeed = -1;
+}
+
+/* ---------------- arena geometry ---------------- */
+function MODES_gateHalf(radius) {
+  return Math.max(2.6, Math.min(6, radius * 0.085));
+}
+
+function MODES_buildPad(side, x, z, top, baseMat, edgeMat, accentMat) {
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dz = -4; dz <= 4; dz++) {
+      const px = x + dx, pz = z + dz;
+      const edge = Math.max(Math.abs(dx), Math.abs(dz)) === 4;
+      const corner = Math.abs(dx) === 4 && Math.abs(dz) === 4;
+      MODES_edit(px, top, pz, corner ? accentMat : edge ? edgeMat : baseMat);
+    }
+  }
+  return { x: x + 0.5, y: top + 1.05, z: z + 0.5, top: top, side: side };
+}
+
+function MODES_buildGate(index, cx, cz, radius, y0) {
+  const angle = index * Math.PI * 0.5;
+  const ux = Math.cos(angle), uz = Math.sin(angle);
+  const half = MODES_gateHalf(radius);
+
+  // The capped pillars mark the perimeter. Keep the wall between them:
+  // a walk-through opening here would lead straight into the movement limit.
+  for (let side = -1; side <= 1; side += 2) {
+    const l = side * (half + 1.25);
+    const px = Math.round(cx + ux * radius - uz * l);
+    const pz = Math.round(cz + uz * radius + ux * l);
+    for (let y = y0; y <= y0 + 6; y++) {
+      let type = STONEBRICK;
+      if (y === y0) type = BRICK;
+      else if (y === y0 + 5) type = GOLD_BLOCK;
+      else if (y === y0 + 6) type = DIAMOND_BLOCK;
+      MODES_edit(px, y, pz, type);
+    }
+  }
+
+  MODES_gates.push({
+    x: cx + ux * radius, z: cz + uz * radius, angle: angle,
+    ux: ux, uz: uz, half: half,
+    y: y0
+  });
+}
+
+function MODES_buildArena() {
+  const def = MODES_activeDef || MODES[0];
+  if (!def || !def.locked || !def.arenaRadius) return;
+  const centre = MODES_centre();
+  const radius = def.arenaRadius;
+  const cx = Math.floor(centre.x), cz = Math.floor(centre.z);
+  const top = MODES_arena.floor = Math.min(HEIGHT - 18, Math.max(SEA + 2, centre.h));
+  const wallType = def.id === 'moon' ? SNOW : BRICK;
+  const outer = Math.ceil(radius + 2);
+
+  MODES_pads = { red: null, blue: null };
+  MODES_gates.length = 0;
+  MODES_ledgerSeed = SEED;
+  // Grade both halves to the same dry surface before placing cover.
+  // Leave the world beyond the perimeter as the backdrop.
+  for (let x = cx - outer; x <= cx + outer; x++) {
+    for (let z = cz - outer; z <= cz + outer; z++) {
+      const dx = x - cx, dz = z - cz, dist = Math.hypot(dx, dz);
+      if (dist > radius + 1.5) continue;
+      const ground = Math.min(top - 1, terrainHeight(x, z));
+      for (let y = ground; y < top; y++) MODES_edit(x, y, z, STONE);
+      MODES_edit(x, top, z, dist >= radius - 4 ? STONEBRICK : STRUCT_arenaFloor(def.id, dx, dz));
+      const rim = dist >= radius - 1.35 ? 5 : 0;
+      for (let h = 1; h <= rim; h++) {
+        const b = h === rim ? GLASS : (h === 4 || h === 1) ? STONEBRICK : wallType;
+        MODES_edit(x, top + h, z, b);
+      }
+      for (let y = top + rim + 1; y < HEIGHT; y++) {
+        if (getBlock(x, y, z) !== AIR) MODES_edit(x, y, z, AIR);
+      }
+    }
+  }
+  if (def.teams) {
+    const padDist = Math.round(radius * 0.55);
+    MODES_pads.red = MODES_buildPad('red', cx - padDist, cz, top, STONE, BRICK, GOLD_BLOCK);
+    MODES_pads.blue = MODES_buildPad('blue', cx + padDist, cz, top, STONE, STONEBRICK, DIAMOND_BLOCK);
+  }
+
+  for (let gi = 0; gi < 4; gi++) MODES_buildGate(gi, cx, cz, radius, top + 1);
+  STRUCT_buildArenaCover(MODES_edit, cx, cz, top, def.id);
+  MODES_buildVisuals(cx, cz, top + 6, radius);
+}
+
+/* ---------------- arena visuals ---------------- */
+function MODES_clearVisuals() {
+  if (!MODES_visualGroup) return;
+  // Only the two rings change shape. The beacon geometry and four shared
+  // materials live with the renderer so changing modes keeps both shaders.
+  MODES_visualGroup.removeFromParent();
+  for (const mesh of MODES_visualGroup.children) {
+    if (mesh.geometry !== MODES_beaconGeo) mesh.geometry.dispose();
+  }
+  MODES_visualGroup = null;
+}
+
+function MODES_buildVisuals(cx, cz, baseY, radius) {
+  MODES_clearVisuals();
+  if (typeof THREE === 'undefined' || !THREE || !radius || typeof scene === 'undefined' || !scene) return;
+  try {
+    const group = new THREE.Group();
+    MODES_visualGroup = group;
+    group.name = 'bc-arena-visuals';
+
+    MODES_ringRedMat ??= new THREE.MeshBasicMaterial({
+      color: 0xff3556, transparent: true, opacity: 0.34, side: THREE.DoubleSide, forceSinglePass: true,
+      depthWrite: false, blending: THREE.AdditiveBlending, fog: false
+    });
+    MODES_ringBlueMat ??= new THREE.MeshBasicMaterial({
+      color: 0x3585ff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, forceSinglePass: true,
+      depthWrite: false, blending: THREE.AdditiveBlending, fog: false
+    });
+
+    const outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(radius - 0.55, radius + 0.55, 128, 1), MODES_ringRedMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.set(cx + 0.5, baseY + 0.12, cz + 0.5);
+    outerRing.renderOrder = 2;
+    group.add(outerRing);
+
+    const innerRing = new THREE.Mesh(
+      new THREE.RingGeometry(radius - 3.3, radius - 2.7, 128, 1), MODES_ringBlueMat);
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.set(cx + 0.5, baseY + 0.1, cz + 0.5);
+    innerRing.renderOrder = 2;
+    group.add(innerRing);
+
+    MODES_beaconGeo ??= new THREE.BoxGeometry(0.42, 4.4, 0.42);
+    MODES_redBeaconMat ??= new THREE.MeshBasicMaterial({
+      color: 0xff3556, transparent: true, opacity: 0.72, depthWrite: false,
+      blending: THREE.AdditiveBlending, fog: false
+    });
+    MODES_blueBeaconMat ??= new THREE.MeshBasicMaterial({
+      color: 0x3585ff, transparent: true, opacity: 0.72, depthWrite: false,
+      blending: THREE.AdditiveBlending, fog: false
+    });
+
+    for (let i = 0; i < MODES_gates.length; i++) {
+      const gate = MODES_gates[i];
+      if (!gate) continue;
+      const beacon = new THREE.Mesh(
+        MODES_beaconGeo, (i & 1) ? MODES_blueBeaconMat : MODES_redBeaconMat);
+      beacon.position.set(gate.x + 0.5, gate.y + 2.2, gate.z + 0.5);
+      beacon.renderOrder = 2;
+      group.add(beacon);
+    }
+
+    scene.add(group);
+    if (MODES_isReady()) BC.api.graphics?.warmGroup?.(group);
+  } catch (e) {
+    MODES_clearVisuals();
+  }
+}
+
+/* ---------------- respawn points ---------------- */
+function MODES_spawnOpen(x, y, z) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
+      x < 1 || z < 1 || x >= WORLD - 1 || z >= WORLD - 1 || y < 1 || y + 1.8 >= HEIGHT) return false;
+  if (MODES_arena.active && !MODES_arena.contains(x, z)) return false;
+  const minX = Math.floor(x - 0.31), maxX = Math.floor(x + 0.31);
+  const minZ = Math.floor(z - 0.31), maxZ = Math.floor(z + 0.31);
+  const supportY = Math.floor(y - 0.08);
+  for (let bx = minX; bx <= maxX; bx++) for (let bz = minZ; bz <= maxZ; bz++) {
+    const floor = getBlock(bx, supportY, bz);
+    if (floor === AIR || floor === WATER || floor === LEAVES || floor === CACTUS || floor === LOG) return false;
+    // Use standing headroom even if the current life is crouched: a respawn or
+    // teleport must never trap the taller body under a ceiling.
+    for (let by = Math.floor(y); by <= Math.floor(y + 1.8); by++) {
+      if (getBlock(bx, by, bz) !== AIR) return false;
+    }
+  }
+  return true;
+}
+
+const MODES_walkDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+function MODES_canSpawnAt(x, y, z) {
+  if (!MODES_spawnOpen(x, y, z)) return false;
+  if (!MODES_arena.active) return true;
+  // Check live blocks on spawn, including edits to the map. Reaching seven
+  // columns away gets the player off a 9x9 team pad, around its front shelter.
+  const sx = Math.floor(x), sy = Math.floor(y), sz = Math.floor(z);
+  const pending = [[sx, sy, sz]], seen = new Set([blockIndex(sx, sy, sz)]);
+  while (pending.length) {
+    const [px, py, pz] = pending.pop();
+    for (const [dx, dz] of MODES_walkDirs) {
+      const nx = px + dx, nz = pz + dz;
+      for (const dy of [0, 1, -1]) {
+        const ny = py + dy, key = blockIndex(nx, ny, nz);
+        if (seen.has(key) || !MODES_spawnOpen(nx + 0.5, ny + 0.05, nz + 0.5)) continue;
+        // A step also needs clearance where the player's head crosses its lip.
+        if (dy > 0 && getBlock(px, py + 2, pz) !== AIR ||
+            dy < 0 && getBlock(nx, py + 1, nz) !== AIR) continue;
+        if (Math.max(Math.abs(nx - sx), Math.abs(nz - sz)) >= 7) return true;
+        pending.push([nx, ny, nz]);
+        seen.add(key);
+      }
+    }
+  }
+  return false;
+}
+
+function MODES_padValid(pad) {
+  return !!pad && MODES_canSpawnAt(pad.x, pad.y, pad.z);
+}
+
+function MODES_padSpawn(pad, serial) {
+  let hash = null;
+  try { if (typeof BC.hashSeed === 'function') hash = BC.hashSeed(SEED + '|' + MODES_localId() + '|' + serial) >>> 0; }
+  catch (e) { /* centre remains a safe fallback */ }
+  if (hash === null) return { x: pad.x, y: pad.y, z: pad.z };
+  const x = pad.x + (hash % 5) - 2;
+  const z = pad.z + ((hash >>> 8) % 5) - 2;
+  if (MODES_canSpawnAt(x, pad.y, z)) return { x: x, y: pad.y, z: z };
+  return { x: pad.x, y: pad.y, z: pad.z };
+}
+
+function MODES_scanGround(px, pz, maxR) {
+  const cx = Math.round(px), cz = Math.round(pz);
+  for (let r = 0; r <= maxR; r++) {
+    const steps = r === 0 ? 1 : Math.max(8, Math.round(r * 8));
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2 + r * 0.7;
+      const x = Math.round(cx + Math.cos(a) * r);
+      const z = Math.round(cz + Math.sin(a) * r);
+      if (x < 1 || z < 1 || x >= WORLD - 1 || z >= WORLD - 1) continue;
+      if (MODES_arena.active && !MODES_arena.contains(x + 0.5, z + 0.5)) continue;
+      // Spawn under a bridge or inside a hall, never on its roof. A damaged
+      // floor still requires live support and an open route out.
+      const from = MODES_arena.active ? MODES_arena.floor : HEIGHT - 3;
+      for (let h = from; h > SEA; h--) {
+        const floor = getBlock(x, h, z);
+        if (floor === AIR || floor === WATER || floor === LEAVES || floor === LOG || floor === CACTUS) continue;
+        if (MODES_canSpawnAt(x + 0.5, h + 1.05, z + 0.5)) {
+          return { x: x + 0.5, y: h + 1.05, z: z + 0.5 };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/* ---------------- choosing a safe spawn ---------------- */
+function MODES_livePeers() {
+  const list = [];
+  try {
+    for (const r of net.players.values()) {
+      const pos = r.group && r.group.position;
+      if (!pos || r.hp <= 0 || r.group.visible === false) continue;
+      list.push({ x: pos.x, y: pos.y, z: pos.z, friend: typeof combatIsFriendly === 'function' && combatIsFriendly(r.id, r.name, r) });
+    }
+  } catch (e) { /* net not ready */ }
+  return list;
+}
+
+function MODES_clearSight(ax, ay, az, bx, by, bz) {
+  const dist = Math.hypot(bx - ax, by - ay, bz - az), steps = Math.ceil(dist);
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (isOpaque(Math.floor(ax + (bx - ax) * t), Math.floor(ay + (by - ay) * t), Math.floor(az + (bz - az) * t))) return false;
+  }
+  return true;
+}
+
+function MODES_faceFrom(spot, peers) {
+  let tx = WORLD / 2, tz = WORLD / 2, best = Infinity;
+  if (MODES_arena.active) { tx = MODES_arena.cx; tz = MODES_arena.cz; }
+  for (const p of peers) {
+    const d = Math.hypot(p.x - spot.x, p.z - spot.z);
+    if (!p.friend && d < best) { best = d; tx = p.x; tz = p.z; }
+  }
+  spot.yaw = Math.atan2(spot.x - tx, spot.z - tz);
+  return spot;
+}
+
+// Near enough to be back in the fight, never in anyone's sights.
+function MODES_spawnScore(spot, peers) {
+  let nearest = Infinity, score = Math.random() * 6;
+  for (const p of peers) {
+    const d = Math.hypot(p.x - spot.x, p.z - spot.z);
+    if (p.friend) { if (d < 30) score += 8; continue; }
+    nearest = Math.min(nearest, d);
+    if (d < 100 && MODES_clearSight(spot.x, spot.y + 1.6, spot.z, p.x, p.y + 1.6, p.z)) score -= 70;
+  }
+  if (nearest < MODES_SPAWN_NEAR) score -= 200 - nearest;
+  else if (nearest !== Infinity) score -= Math.abs(nearest - MODES_SPAWN_IDEAL) * 0.6;
+  return score;
+}
+
+function MODES_bestSpawn(points) {
+  const peers = MODES_livePeers();
+  let best = null, bestScore = -Infinity;
+  for (let i = points.length - 1, tries = 0; i >= 0 && tries < MODES_SPAWN_TRIES; i--, tries++) {
+    const pick = Math.floor(Math.random() * (i + 1)), point = points[pick];
+    points[pick] = points[i]; points[i] = point;
+    const spot = MODES_scanGround(point.x, point.z, 6);
+    if (!spot) continue;
+    const score = MODES_spawnScore(spot, peers);
+    if (score > bestScore) { bestScore = score; best = spot; }
+  }
+  return best ? MODES_faceFrom(best, peers) : null;
+}
+
+function MODES_respawnPoint(team) {
+  if (MODES_arena.active) {
+    const serial = MODES_spawnSerial++;
+    const wanted = MODES_activeDef.teams && (team === 'red' || team === 'blue') ? team : null;
+    let pad = wanted ? MODES_pads[wanted] : null;
+    if (!wanted) {
+      // Every player for themselves: anywhere around the ring, away from gates.
+      const ring = [];
+      for (let i = 0; i < 12; i++) {
+        const a = (i + 0.5) * Math.PI / 6;
+        ring.push({ x: MODES_arena.cx + Math.cos(a) * MODES_arena.radius * 0.72, z: MODES_arena.cz + Math.sin(a) * MODES_arena.radius * 0.72 });
+      }
+      const spot = MODES_bestSpawn(ring);
+      if (spot) return spot;
+      pad = MODES_padValid(MODES_pads.red) ? MODES_pads.red : MODES_pads.blue;
+    }
+    if (!MODES_padValid(pad)) pad = null; // scan the correct team side before any central fallback
+    if (pad) return MODES_faceFrom(MODES_padSpawn(pad, serial), MODES_livePeers());
+
+    const angle = wanted === 'blue' ? 0
+      : wanted === 'red' ? Math.PI
+      : ((serial & 1) ? 0 : Math.PI);
+    const px = MODES_arena.cx + Math.cos(angle) * MODES_arena.radius * 0.6;
+    const pz = MODES_arena.cz + Math.sin(angle) * MODES_arena.radius * 0.6;
+    const spot = MODES_scanGround(px, pz, Math.max(8, Math.round(MODES_arena.radius * 0.35)));
+    if (spot) return spot;
+
+    const central = MODES_scanGround(MODES_arena.cx, MODES_arena.cz, Math.ceil(MODES_arena.radius));
+    if (central) return central;
+    // No safe support remains (for example, an arena destroyed down to water).
+    // Do not silently edit a non-host's world; stay inside the boundary above it.
+    return { x: MODES_arena.cx, y: HEIGHT + 2, z: MODES_arena.cz };
+  }
+
+  if (typeof battleSpawnPoints !== 'undefined' && battleSpawnPoints.length) {
+    const spot = MODES_bestSpawn(battleSpawnPoints);
+    if (spot) return spot;
+  }
+  if (typeof findSpawn === 'function') {
+    try {
+      const spawn = findSpawn();
+      if (spawn && MODES_spawnOpen(spawn.x, spawn.y, spawn.z)) return spawn;
+    } catch (e) { /* player module not ready */ }
+  }
+  const safe = MODES_scanGround(WORLD / 2, WORLD / 2, 80);
+  return safe || { x: WORLD / 2 + 0.5, y: HEIGHT + 2, z: WORLD / 2 + 0.5 };
+}
+
+/* ---------------- activation and world preparation ---------------- */
+function MODES_syncArenaState(def, centre, radius) {
+  MODES_arena.active = !!(def && def.locked && radius > 0);
+  MODES_arena.cx = centre ? centre.x + 0.5 : Math.floor(WORLD / 2) + 0.5;
+  MODES_arena.cz = centre ? centre.z + 0.5 : Math.floor(WORLD / 2) + 0.5;
+  MODES_arena.radius = MODES_arena.active ? radius : 0;
+  if (!MODES_arena.active) MODES_arena.floor = 0;
+}
+
+function MODES_prepareWorld(force) {
+  const generation = typeof WORLD_generation === 'number' ? WORLD_generation : 0;
+  if (typeof WORLD_generation === 'number' && generation === 0) {
+    MODES_pending = true;
+    return MODES_arena;
+  }
+  if (generation !== MODES_generationSeen) {
+    // Fresh terrain, including a SAME-SEED re-roll, is not the terrain recorded
+    // in the previous arena ledger. Restoring it would resurrect stale edits.
+    MODES_discardLedger();
+    MODES_dirtyChunks.clear();
+    MODES_centreCache = null;
+    MODES_builtKey = '';
+    MODES_arenaSeed = -1;
+    MODES_generationSeen = generation;
+  }
+  const def = MODES_activeDef || MODES[0];
+  const centre = MODES_centre();
+  const radius = (def.locked && def.arenaRadius) ? def.arenaRadius : 0;
+  const key = generation + '|' + SEED + '|' + def.id + '|' + radius + '|' + centre.x + '|' + centre.z;
+
+  if (MODES_ledgerSeed !== -1 && MODES_ledgerSeed !== SEED) MODES_discardLedger();
+
+  if (!force && MODES_prepared && MODES_builtKey === key && MODES_arenaSeed === SEED) {
+    MODES_syncArenaState(def, centre, radius);
+    return MODES_arena;
+  }
+
+  MODES_restoreLedger();
+  MODES_syncArenaState(def, centre, radius);
+
+  if (MODES_arena.active) {
+    MODES_buildArena();
+  } else {
+    MODES_pads = { red: null, blue: null };
+    MODES_gates.length = 0;
+    MODES_clearVisuals();
+  }
+
+  MODES_flushDirty();
+  MODES_prepared = true;
+  MODES_pending = false;
+  MODES_arenaSeed = SEED;
+  MODES_builtKey = key;
+  MODES_syncTeams();
+  return MODES_arena;
+}
+
+function MODES_persistMode(id) {
+  if (MODES_activeDef.endless) return;
+  MODES_settingsWriting++;
+  try {
+    if (BC.settings && typeof BC.settings.set === 'function') BC.settings.set('mode', id);
+  } catch (e) { /* settings is optional */ }
+  finally { MODES_settingsWriting--; }
+  try { localStorage.setItem('blockcraft.mode', id); } catch (e) { /* file:// */ }
+}
+
+function MODES_persistSeed(seed) {
+  MODES_settingsWriting++;
+  try {
+    if (BC.settings && typeof BC.settings.set === 'function') BC.settings.set('seed', seed >>> 0);
+  } catch (e) { /* settings is optional */ }
+  finally { MODES_settingsWriting--; }
+  // Write this last: even an older settings bridge that rejects zero must not
+  // replace the correct reload seed in legacy storage.
+  try { localStorage.setItem('blockcraft.seed', String(seed >>> 0)); } catch (e) { /* file:// */ }
+}
+
+function MODES_restoreSettings() {
+  MODES_persistMode(MODES_activeId);
+  MODES_persistSeed(SEED);
+}
+
+function MODES_repositionPlayer(def, force) {
+  try {
+    if (typeof player === 'undefined' || !player || !player.pos) return;
+    const pos = player.pos;
+    if (force || !MODES_canSpawnAt(pos.x, pos.y, pos.z)) {
+      const spawn = MODES_respawnPoint(MODES_localTeam);
+      if (spawn) {
+        pos.set(spawn.x, spawn.y, spawn.z);
+        if (typeof resetPlayerMotion === 'function') resetPlayerMotion();
+      }
+    } else {
+      MODES_arena.clamp(pos);
+    }
+  } catch (e) { /* pre-boot */ }
+}
+
+function MODES_beginRound() {
+  if(!net.mode)BC.flags.scaleLocked=false;
+  if (BC.api.airdrop && !net.mode) BC.api.airdrop.end();
+  if (BC.api.throwables && !net.mode) BC.api.throwables.reset();
+  MODES_scores.red = 0;
+  MODES_scores.blue = 0;
+  MODES_seenKills.clear();
+  MODES_recentKills.clear();
+  MODES_ffaKills.clear();
+  MODES_ffaNames.clear();
+  MODES_winner = null;
+  MODES_winnerId = null;
+  MODES_spawnSerial = 0;
+  MODES_round = (MODES_round | 0) + 1;
+  // Gun Game climbs on this count, so a new round must start back at the first
+  // gun. In a room the host's count follows straight after.
+  try { kills = deaths = 0; if (typeof setKd === 'function') setKd(); } catch (e) { /* combat not loaded yet */ }
+  try { MODES_matchStarted = (BC && typeof BC.now === 'function') ? BC.now() : Date.now(); }
+  catch (e) { MODES_matchStarted = Date.now(); }
+}
+
+function MODES_setActive(id, opts) {
+  if (BC.flags.solo31) return MODES_activeDef;
+  opts = opts || {};
+  const def = MODES_BY_ID[id];
+  if (!def) return MODES_activeDef;
+
+  // HUD/settings synchronization may write the already-active value on a peer.
+  // That is a harmless no-op, not permission to force a rebuild.
+  if (def.id === MODES_activeId && def.id === MODES_targetMode && !opts.force) {
+    if (opts.persist !== false) MODES_persistMode(def.id);
+    MODES_applyLoadout();
+    return def;
+  }
+  if (typeof netRemoteOwner === 'function' && netRemoteOwner()) {
+    return netRequestRoomSetting('mode', id).then(() => def, error => {
+      MODES_denyConfig(error);
+      return MODES_activeDef;
+    });
+  }
+  try {
+    const authority = MODES_authority(null, false);
+    const request = MODES_requestConfig({ mode: def.id, seed: MODES_targetSeed }, authority, {
+      persist: opts.persist !== false,
+      fromPicker: !!opts.fromPicker,
+      forceMode: !!opts.force && !MODES_sessionInfo().inRoom,
+      // The room transport versions match changes and discards old edits. Give
+      // the host the same fresh world as peers, not just a newly overlaid arena.
+      forceWorld: MODES_sessionInfo().inRoom && MODES_sessionInfo().generation > 0
+    });
+    // setActive keeps its classic synchronous definition return. Runtime edits
+    // queued behind a re-roll still have explicit failure feedback and no race.
+    request.catch(MODES_denyConfig);
+    return def;
+  } catch (error) {
+    MODES_denyConfig(error);
+  }
+  return MODES_activeDef;
+}
+
+function MODES_isReady() {
+  return MODES_worldReadySeen || !!(BC.readyFired || (BC.flags && BC.flags.bootReady));
+}
+
+function MODES_waitReady() {
+  if (MODES_isReady()) return Promise.resolve();
+  return new Promise(function (resolve) { MODES_readyWaiters.push(resolve); });
+}
+
+function MODES_setDefinition(id) {
+  const changed = id !== MODES_activeId;
+  // Use the FFA terrain and movement rules. The challenge never enters
+  // the public mode list or changes the selected mode in saved settings.
+  const challenge=id==='ffa' && BC.flags.solo31 && !net.mode;
+  MODES_activeDef = challenge ? Object.freeze({...MODES_BY_ID.ffa,
+    name:'无尽挑战',short:'1 打 31',desc:'个人混战地图 · 1 打 31 · 无分数上限',
+    teams:true,endless:true,scoreToWin:Infinity
+  }) : MODES_BY_ID[id];
+  MODES_activeId = id;
+  MODES_teamDirty = true;
+  MODES_syncTeams();
+  return changed;
+}
+
+function MODES_notifyMode(changed, force) {
+  if (changed || force) {
+    try { BC.emit('modeChanged', MODES_activeId, MODES_activeDef); } catch (e) { /* optional listener */ }
+  }
+  MODES_applyLoadout();
+}
+
+function MODES_resetTransientState(config, resetWorld) {
+  if (resetWorld) {
+    try { BC.emit('worldWillReset', config); } catch (e) { /* net/input owners clear stale work */ }
+  }
+  const api = BC.api || {};
+  if (api.riding && typeof api.riding.dismount === 'function') {
+    try { api.riding.dismount('reset'); } catch (e) { /* optional riding module */ }
+  }
+  if (api.killcam && typeof api.killcam.hide === 'function') {
+    try { api.killcam.hide(); } catch (e) { /* optional killcam module */ }
+  }
+  if (api.jetpack && typeof api.jetpack.reset === 'function') {
+    try { api.jetpack.reset(); } catch (e) { /* optional movement reset */ }
+  } else if (api.jetpack) {
+    if (typeof api.jetpack.cancelInput === 'function') {
+      try { api.jetpack.cancelInput(); } catch (e) { /* release boost/dash without advancing fuel */ }
+    }
+    if (typeof api.jetpack.setActive === 'function') {
+      try { api.jetpack.setActive(false); } catch (e) { /* resume gravity on the new spawn */ }
+    }
+  }
+  if (api.combat && typeof api.combat.resetWorld === 'function') {
+    try { api.combat.resetWorld(config); } catch (e) { /* optional per-life reset */ }
+  }
+  if (typeof resetPlayerMotion === 'function') {
+    try { resetPlayerMotion(); } catch (e) { /* pre-boot */ }
+  }
+}
+
+function MODES_applyConfigNow(config, opts) {
+  MODES_meshJob = null;
+  const seedChanged = config.seed !== (SEED >>> 0);
+  const modeChanged = config.mode !== MODES_activeId;
+  const rebuild = modeChanged || !!opts.forceMode;
+  if (MODES_isReady() && rebuild) MODES_resetTransientState(config, false);
+  SEED = config.seed >>> 0;
+  MODES_setDefinition(config.mode);
+  if (seedChanged || rebuild) MODES_beginRound();
+  if (opts.persist !== false) MODES_persistMode(MODES_activeId);
+  MODES_persistSeed(SEED);
+  if (MODES_isReady() && MODES_prepared && rebuild) {
+    MODES_prepareWorld(true);
+    // A shrinking arena can place a pad/wall over a previously safe position;
+    // a round change uses the correct side pad, even if the old position is in it.
+    MODES_repositionPlayer(MODES_activeDef, true);
+  } else if (rebuild || seedChanged) {
+    MODES_pending = true;
+  }
+  MODES_notifyMode(modeChanged, opts.forceMode);
+  return seedChanged || rebuild;
+}
+
+function MODES_requestConfig(config, authority, opts) {
+  opts = opts || {};
+  MODES_checkAuthority(authority);
+  const sameTarget = config.mode === MODES_targetMode && config.seed === MODES_targetSeed;
+  if (sameTarget && MODES_queued > 0 && !opts.forceWorld && !opts.forceMode) return MODES_lastConfigPromise;
+  const serial = ++MODES_configSerial;
+  MODES_targetSerial = serial;
+  MODES_targetMode = config.mode;
+  MODES_targetSeed = config.seed;
+  const ready = MODES_isReady();
+  const preTerrain = !MODES_prepared &&
+    (typeof WORLD_generation !== 'number' || WORLD_generation === 0);
+  const mustRegenerate = !preTerrain && (config.seed !== (SEED >>> 0) || opts.forceWorld);
+  let result;
+
+  if (!MODES_queued && !MODES_worldBusy && !mustRegenerate && !opts.fromPicker) {
+    const pause = ready && (config.mode !== MODES_activeId || opts.forceMode);
+    if (pause) MODES_setBusy(true);
+    try {
+      MODES_checkAuthority(authority);
+      const changed = MODES_applyConfigNow(config, opts);
+      if (changed && !authority.received) MODES_emitConfig(false);
+      const meshJob = MODES_meshJob;
+      result = meshJob ? MODES_enqueue(() => meshJob) : Promise.resolve();
+    } catch (error) {
+      if (MODES_targetSerial === serial) {
+        MODES_targetMode = MODES_activeId;
+        MODES_targetSeed = SEED >>> 0;
+      }
+      throw error;
+    } finally {
+      if (pause) MODES_setBusy(MODES_queued > 0);
+    }
+  } else {
+    result = MODES_enqueue(async function () {
+      if (!MODES_isReady()) await MODES_waitReady();
+      // Lock Play immediately, but let the label paint before the arena work.
+      // Only skip superseded arrow presses, never room updates or map resets.
+      if (opts.fromPicker) {
+        if (serial !== MODES_targetSerial) return;
+        await MODES_worldYield();
+        if (serial !== MODES_targetSerial || (config.mode === MODES_activeId && config.seed === (SEED >>> 0))) return;
+      }
+      MODES_checkAuthority(authority);
+      let changed, fullWorld = false;
+      if (config.seed !== (SEED >>> 0) || opts.forceWorld) {
+        await MODES_regenerateNow(config, opts);
+        changed = true;
+        fullWorld = true;
+      } else {
+        changed = MODES_applyConfigNow(config, opts);
+        if (MODES_meshJob) await MODES_meshJob;
+      }
+      MODES_checkAuthority(authority);
+      if (changed && !authority.received) MODES_emitConfig(fullWorld);
+    });
+  }
+  const completion = result.catch(function (error) {
+    if (MODES_targetSerial === serial) {
+      MODES_targetMode = MODES_activeId;
+      MODES_targetSeed = SEED >>> 0;
+      MODES_restoreSettings();
+    }
+    throw error;
+  });
+  if (MODES_targetSerial === serial) MODES_lastConfigPromise = completion;
+  return completion;
+}
+
+/* ---------------- seeded world re-roll ---------------- */
+function MODES_setBusy(on) {
+  const changed = MODES_worldBusy !== !!on;
+  MODES_worldBusy = !!on;
+  try { if (BC.flags) BC.flags.worldBusy = !!on; } catch (e) { /* ignore */ }
+  if (changed) {
+    if (on) {
+      try { BC.emit('inputReset', 'worldBusy'); } catch (e) { /* input/combat/jetpack own held controls */ }
+    }
+    try { BC.emit('worldBusyChanged', !!on); } catch (e) { /* gameplay input owners release held actions */ }
+  }
+}
+
+function MODES_worldYield() {
+  if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') return scheduler.yield();
+  return new Promise(function (resolve) { setTimeout(resolve, 0); });
+}
+
+async function rebuildWorldChunks(onProgress) {
+  const count = typeof CHUNKS === 'number' ? CHUNKS : 16;
+  const total = count * count, sliceMs = 8;
+  if (BC.api.meshJobs?.enabled) {
+    await BC.api.meshJobs.rebuild(Array.from({length:total},(_,i)=>i),onProgress);
+    return;
+  }
+  let deadline = performance.now() + sliceMs;
+  for (let i = 0; i < total; i++) {
+    rebuildChunk(i % count, Math.floor(i / count));
+    if (performance.now() < deadline || i + 1 === total) continue;
+    if (onProgress) onProgress(i + 1, total);
+    await MODES_worldYield();
+    deadline = performance.now() + sliceMs;
+  }
+  if (onProgress) onProgress(total, total);
+}
+
+function MODES_clearChunkMeshes() {
+  if (typeof chunkMeshes === 'undefined' || !chunkMeshes) return;
+  const keys = [];
+  chunkMeshes.forEach(function (_rec, key) { keys.push(key); });
+  for (let i = 0; i < keys.length; i++) {
+    try { disposeChunk(chunkMeshes.get(keys[i])); } catch (e) { /* ignore */ }
+  }
+  try { chunkMeshes.clear(); } catch (e) { /* ignore */ }
+}
+
+function MODES_clearDamage() {
+  if (typeof DESTRUCTION_dirtyChunks !== 'undefined' && DESTRUCTION_dirtyChunks) DESTRUCTION_dirtyChunks.clear();
+  if (typeof voxelDamageMap === 'undefined' || !voxelDamageMap) return;
+  try {
+    const list = [];
+    voxelDamageMap.forEach(function (rec) { list.push(rec); });
+    for (let i = 0; i < list.length; i++) {
+      const rec = list[i];
+      if (!rec) continue;
+      try {
+        if (typeof resetVoxelDamage === 'function') {
+          resetVoxelDamage(rec.x, rec.y, rec.z, rec.type, -1);
+        }
+      } catch (e) { /* ignore */ }
+    }
+    voxelDamageMap.clear();
+  } catch (e) { /* ignore */ }
+}
+
+function MODES_clearCritters() {
+  if (typeof WORLD_clearCritters === 'function') WORLD_clearCritters();
+}
+
+function MODES_clearDragons() {
+  try {
+    if (typeof dragons === 'undefined' || !dragons) return;
+    for (let i = dragons.length - 1; i >= 0; i--) {
+      const dragon = dragons[i];
+      if (dragon && dragon.group) {
+        if (typeof WORLD_releasePopulationRoot === 'function') WORLD_releasePopulationRoot(dragon.group);
+        else if (typeof scene !== 'undefined' && scene) scene.remove(dragon.group);
+      }
+    }
+    dragons.length = 0;
+  } catch (e) { /* ignore */ }
+}
+
+async function MODES_regenerateNow(config, opts) {
+  if (typeof generateTerrain !== 'function' || typeof rebuildChunk !== 'function' ||
+      typeof blocks === 'undefined' || !blocks || typeof blocks.fill !== 'function') {
+    throw MODES_configError('Terrain and meshing modules are not ready.', 'BC_WORLD_NOT_READY');
+  }
+  MODES_resetTransientState(config, true);
+  const modeChanged = config.mode !== MODES_activeId;
+  SEED = config.seed >>> 0;
+  MODES_setDefinition(config.mode);
+  if (opts.persist !== false) MODES_persistMode(MODES_activeId);
+  MODES_persistSeed(SEED);
+
+  MODES_discardLedger();
+  MODES_dirtyChunks.clear();
+  MODES_clearVisuals();
+  MODES_pads = { red: null, blue: null };
+  MODES_gates.length = 0;
+  MODES_arenaSeed = -1;
+  MODES_builtKey = '';
+  MODES_centreCache = null;
+  MODES_prepared = false;
+  MODES_spawnSerial = 0;
+
+  MODES_clearDragons();
+  MODES_clearCritters();
+
+  try { if (typeof trees !== 'undefined' && trees) trees.length = 0; } catch (e) { /* ignore */ }
+  try { if (typeof villageSites !== 'undefined' && villageSites) villageSites.length = 0; } catch (e) { /* ignore */ }
+
+  blocks.fill(0);
+  MODES_clearChunkMeshes();
+  MODES_clearDamage();
+
+  generateTerrain(true);
+
+  // generateTerrain already prepared the arena; this explicit call is a safe
+  // fallback for reduced builds, not a second restore/build of the same ring.
+  MODES_prepareWorld();
+  MODES_beginRound();
+  MODES_repositionPlayer(MODES_activeDef, true);
+
+  await rebuildWorldChunks();
+
+  if (typeof spawnDragons === 'function') spawnDragons();
+
+  MODES_syncTeams();
+  MODES_notifyMode(modeChanged, opts.forceMode);
+  MODES_pending = false;
+
+  MODES_settingsWriting++;
+  try { BC.emit('worldReset', SEED); } catch (e) { /* optional listeners */ }
+  finally { MODES_settingsWriting--; }
+  MODES_persistSeed(SEED);
+  if (!BC.readyFired && !MODES_worldReadySeen) {
+    MODES_worldReadySeen = true;
+    try { BC.emit('worldReady'); } catch (e) { /* ignore */ }
+  }
+}
+
+function MODES_enqueue(task) {
+  MODES_queued++;
+  // Pause immediately, including the microtask before the first queued rebuild.
+  MODES_setBusy(true);
+  const run = MODES_worldQueue.then(task);
+  const settled = run.then(function (value) {
+    MODES_queued--;
+    MODES_setBusy(MODES_queued > 0);
+    return value;
+  }, function (error) {
+    MODES_queued--;
+    MODES_setBusy(MODES_queued > 0);
+    throw error;
+  });
+  // A failed job releases busy and does not poison later re-rolls.
+  MODES_worldQueue = settled.then(function () {}, function () {});
+  return settled;
+}
+
+function MODES_regenerate(seed) {
+  try {
+    if (typeof netRemoteOwner === 'function' && netRemoteOwner()) {
+      return netRequestRoomSetting('seed', MODES_normalizeSeed(seed));
+    }
+    const authority = MODES_authority(null, false);
+    const next = MODES_normalizeSeed(seed);
+    const session = MODES_sessionInfo(), online = session.inRoom;
+    // A versioned room can explicitly reset the same seed. Without that protocol
+    // an equal seed must remain a no-op, or only this peer would lose its edits.
+    if (online && session.generation < 1 && next === MODES_targetSeed) {
+      return MODES_queued > 0 ? MODES_lastConfigPromise.then(function () {}) : Promise.resolve();
+    }
+    return MODES_requestConfig({ mode: MODES_targetMode, seed: next }, authority, {
+      forceWorld: !online || session.generation > 0
+    }).then(function () {
+      return MODES_waitReady();
+    });
+  } catch (error) {
+    MODES_denyConfig(error);
+    return Promise.reject(error);
+  }
+}
+
+function MODES_ensureSeed(seed, by) {
+  if (seed == null || seed === '') return Promise.resolve();
+  const next = MODES_normalizeSeed(seed);
+  if (next === (SEED >>> 0) && next === MODES_targetSeed) {
+    return MODES_queued > 0 ? MODES_lastConfigPromise.then(function () {}) : Promise.resolve();
+  }
+  if (MODES_sessionInfo().inRoom) {
+    // Never give a bare local ensureSeed call an authority bypass. The new net
+    // handoff supplies the validated host, preferably through receiveConfig.
+    return MODES_receiveConfig({ seed: next }, by);
+  }
+  try {
+    return MODES_requestConfig({ mode: MODES_targetMode, seed: next },
+      MODES_authority(null, true), {}).then(MODES_waitReady);
+  } catch (error) { return Promise.reject(error); }
+}
+
+function MODES_receiveConfig(config, by) {
+  try {
+    const authority = MODES_authority(by, true);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw MODES_configError('Invalid match configuration.', 'BC_BAD_CONFIG');
+    }
+    const hasMode = Object.prototype.hasOwnProperty.call(config, 'mode');
+    const hasSeed = Object.prototype.hasOwnProperty.call(config, 'seed');
+    const hasGeneration = Object.prototype.hasOwnProperty.call(config, 'generation');
+    if ((!hasMode && !hasSeed) || (hasMode && (typeof config.mode !== 'string' || !MODES_BY_ID[config.mode])) ||
+        (hasSeed && (!Number.isInteger(config.seed) || config.seed < 0 || config.seed > 4294967295)) ||
+        (hasGeneration && (!Number.isSafeInteger(config.generation) || config.generation < 1)) ||
+        (config.epoch != null && (typeof config.epoch !== 'string' || config.epoch.length > 96))) {
+      throw MODES_configError('A valid mode id and uint32 seed are required.', 'BC_BAD_CONFIG');
+    }
+    const next = {
+      mode: hasMode ? config.mode : MODES_targetMode,
+      seed: hasSeed ? config.seed >>> 0 : MODES_targetSeed
+    };
+    const currentSession = MODES_sessionInfo();
+    let freshGeneration = currentSession.inRoom && MODES_receivedRoom !== currentSession.key;
+    let receivedWire = null;
+    if (hasGeneration) {
+      const session = MODES_sessionInfo();
+      const epoch = config.epoch == null ? session.epoch : config.epoch;
+      if (session.epoch && epoch !== session.epoch) {
+        throw MODES_configError('Match configuration belongs to a different room epoch.', 'BC_STALE_CONFIG');
+      }
+      const previous = MODES_wireConfig;
+      const sameRoom = previous && previous.session === session.key && previous.epoch === epoch;
+      if (sameRoom && (config.generation < previous.generation ||
+          (config.generation === previous.generation && (next.mode !== previous.mode || next.seed !== previous.seed)))) {
+        throw MODES_configError('Match configuration is stale or conflicts with its generation.', 'BC_STALE_CONFIG');
+      }
+      if (sameRoom && config.generation === previous.generation && MODES_queued > 0 &&
+          next.mode === MODES_targetMode && next.seed === MODES_targetSeed) {
+        return MODES_lastConfigPromise.then(MODES_waitReady);
+      }
+      const applied = MODES_wireApplied;
+      freshGeneration = !applied || applied.session !== session.key || applied.epoch !== epoch ||
+        config.generation > applied.generation;
+      MODES_wireConfig = {
+        session: session.key, epoch: epoch, generation: config.generation,
+        mode: next.mode, seed: next.seed
+      };
+      receivedWire = MODES_wireConfig;
+      const prepared = MODES_localWorldCommit;
+      if (freshGeneration && prepared && prepared.session === session.key &&
+          prepared.mode === next.mode && prepared.seed === next.seed) {
+        // The host already built this world before announcing it. Adopt its
+        // validated generation without overwriting a newer queued host choice.
+        MODES_localWorldCommit = null;
+        MODES_receivedRoom = session.key;
+        MODES_wireApplied = receivedWire;
+        return MODES_waitReady();
+      }
+    }
+    if (currentSession.inRoom) MODES_receivedRoom = currentSession.key;
+    return MODES_requestConfig(next, authority, { forceWorld: freshGeneration }).then(function () {
+      if (receivedWire && (!MODES_wireApplied || MODES_wireApplied.session !== receivedWire.session ||
+          MODES_wireApplied.epoch !== receivedWire.epoch || MODES_wireApplied.generation <= receivedWire.generation)) {
+        MODES_wireApplied = receivedWire;
+      }
+      return MODES_waitReady();
+    });
+  } catch (error) { return Promise.reject(error); }
+}
+
+/* ---------------- public APIs ---------------- */
+if (typeof BC !== 'undefined' && BC) {
+  BC.api = BC.api || Object.create(null);
+
+  BC.api.modes = {
+    MODES: MODES,
+    get multiplier(){return MODES_activeDef.ladder?1:MODES_scale()},
+    get scaleLocked(){return MODES_scaleLocked()},
+    syncScale:MODES_syncScale,
+    get active() { return MODES_activeId; },
+    get activeDef() { return MODES_activeDef; },
+    get selectedDef() { return MODES_BY_ID[MODES_targetMode]; },
+    get localTeam() { return MODES_localTeam; },
+    setActive: MODES_setActive,
+    // UI permission belongs to the creator. Internal round resets and world
+    // commits above continue to be performed only by the simulation host.
+    canConfigure: () => typeof netCanConfigure === 'function' ? netCanConfigure() : MODES_canConfigure(),
+    receiveConfig: MODES_receiveConfig,
+    allowedWeapons: MODES_allowedWeapons,
+    canUseWeapon: MODES_canUseWeapon,
+    recordKill: MODES_recordKill,
+    syncRoomScores: MODES_syncRoomScores,
+    scores: MODES_scores,
+    matchState: MODES_matchState,
+    arena: MODES_arena,
+    canSpawnAt: MODES_canSpawnAt,
+    respawnPoint: MODES_respawnPoint,
+    applyLoadout: MODES_applyLoadout,
+    resetMatch: MODES_resetMatch,
+    newSeed: MODES_newSeed,
+    prepareWorld: MODES_prepareWorld,
+    teamFor: MODES_teamFor,
+    // Alias kept for consumers that already look up teams by the shorter name.
+    teamOf: MODES_teamFor,
+    assignTeams: MODES_assignTeams
+  };
+
+  BC.api.world = {
+    seed: function () { return SEED >>> 0; },
+    newSeed: MODES_newSeed,
+    regenerate: MODES_regenerate,
+    ensureSeed: MODES_ensureSeed,
+    get busy() { return !!(MODES_worldBusy || MODES_queued > 0 || (BC.flags && BC.flags.worldBusy)); }
+  };
+}
+
+/* ---------------- runtime hooks ---------------- */
+function MODES_onWorldReady() {
+  const pending = MODES_pending;
+  MODES_worldReadySeen = true;
+  MODES_teamDirty = true;
+  MODES_syncTeams();
+  MODES_prepareWorld();
+  MODES_applyLoadout();
+  MODES_repositionPlayer(MODES_activeDef, pending);
+  MODES_restoreSettings();
+  const waiters = MODES_readyWaiters.splice(0);
+  for (let i = 0; i < waiters.length; i++) waiters[i]();
+}
+
+function MODES_queueRosterRefresh() {
+  MODES_teamDirty = true;
+  if (MODES_rosterQueued) return;
+  MODES_rosterQueued = true;
+  // netPacket precedes handleNet's roster mutation. Read only the actual roster
+  // afterwards, never trust a raw packet's proposed ids, host, or configuration.
+  Promise.resolve().then(function () {
+    MODES_rosterQueued = false;
+    MODES_assignTeams();
+    MODES_clampScores();
+  });
+}
+
+if (typeof BC !== 'undefined' && BC && typeof BC.on === 'function') {
+  BC.on('worldReady', MODES_onWorldReady, 5);
+
+  BC.on('worldReset', function () {
+    // Idempotent for the reset emitted by regenerate; generation identity also
+    // catches an external same-seed generateTerrain(true) before this hook.
+    MODES_prepareWorld();
+    MODES_syncTeams();
+    MODES_applyLoadout();
+    MODES_persistSeed(SEED);
+  }, 5);
+
+  BC.on('killfeed', function (killer, victim, info) {
+    info = info || {};
+    MODES_recordKill(info.killerId, killer, info.victimId, victim, info);
+  }, 5);
+
+  BC.on('netStatus', function () {
+    const key = MODES_sessionInfo().key;
+    if (key !== MODES_roomKey) {
+      MODES_roomKey = key;
+      if (MODES_wireConfig && MODES_wireConfig.session !== key) MODES_wireConfig = null;
+      if (MODES_wireApplied && MODES_wireApplied.session !== key) MODES_wireApplied = null;
+      if (MODES_localWorldCommit && MODES_localWorldCommit.session !== key) MODES_localWorldCommit = null;
+      if (MODES_receivedRoom !== key) MODES_receivedRoom = '';
+      MODES_beginRound();
+    }
+    MODES_teamDirty = true;
+    MODES_syncTeams();
+    MODES_clampScores();
+    MODES_applyLoadout();
+  }, 5);
+
+  // Gun Game: the allowed gun depends on this player's kill count.
+  function MODES_refreshLadder() {
+    if ((MODES_activeDef || MODES[0]).ladder) Promise.resolve().then(MODES_applyLoadout);
+  }
+  BC.on('killfeed', MODES_refreshLadder, 0);
+  BC.on('respawn', MODES_refreshLadder, 0);
+
+  BC.on('netPacket', function (msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'join' || msg.t === 'leave' ||
+        msg.t === 'state' || msg.t === 'roster' || msg.t === 'teamSet' || msg.t === 'authority') {
+      MODES_queueRosterRefresh();
+    }
+  }, 5);
+
+  BC.on('settingsChanged', function (key, value) {
+    if (MODES_settingsWriting || value == null) return;
+    if (key === 'mode') {
+      if (!MODES_BY_ID[value]) MODES_persistMode(MODES_activeId);
+      else MODES_setActive(value, { persist: false });
+    } else if (key === 'seed' && !MODES_canConfigure() &&
+               MODES_normalizeSeed(value) !== (SEED >>> 0)) {
+      MODES_denyConfig(MODES_configError('Only the room host can change the map seed.', 'BC_NOT_HOST'));
+    }
+    // Seed settings are also written back by worldReady/worldReset. Actual map
+    // changes must use world.regenerate or receiveConfig, not this feedback hook.
+  }, 5);
+
+  MODES_syncTeams();
+  if (typeof BC.whenReady === 'function') BC.whenReady(function () {
+    if (!MODES_worldReadySeen) MODES_onWorldReady();
+  });
+}

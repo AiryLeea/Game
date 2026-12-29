@@ -1,0 +1,268 @@
+/* Blockcraft Battle Ground — Network sync watchdog and health API.
+   92-sync.js
+   Observes room state and requests a resync when updates stop. */
+'use strict';
+
+(function () {
+  if (typeof BC === 'undefined') return;
+  BC.api = BC.api || Object.create(null);
+  if (BC.api.net && typeof BC.api.net.syncState === 'function') return;
+
+  const STALE_MS = 3500;      // no inbound packet for this long => desync
+  const WATCHDOG_MS = 2000;   // how often the watchdog samples the session
+  const SEND_MS = NET_SEND_MS;
+
+  let timer = null;
+  let onlineAt = 0;
+  let joinSent = false;
+  let lastDesync = false;
+  let rateAt = 0;
+  let rateCount = 0;
+  let rateValue = 0;
+  let rateSession = -1;
+  let frameWindowAt = 0, worstFrame = 0, lastFramePeak = 0;
+
+  function N() {
+    return typeof net !== 'undefined' && net ? net : null;
+  }
+
+  function isOnline() {
+    const n = N();
+    return !!(n && n.online);
+  }
+
+  function transportReady() {
+    return netConnectedTransport();
+  }
+
+  function packetCount() {
+    const n = N();
+    return n && Number.isFinite(n.packetCount) ? n.packetCount : 0;
+  }
+
+  function sampleRate() {
+    const n = N();
+    const now = performance.now();
+    if (!n || !n.online) { rateValue = 0; rateAt = 0; return 0; }
+    if (rateSession !== n.session) {
+      rateSession = n.session;
+      rateAt = now;
+      rateCount = packetCount();
+      rateValue = 0;
+    }
+    if (!rateAt) { rateAt = now; rateCount = packetCount(); return rateValue; }
+    const dt = (now - rateAt) / 1000;
+    if (dt < 1) return rateValue;
+    const count = packetCount();
+    const instant = Math.max(0, (count - rateCount) / dt);
+    rateValue = rateValue > 0 ? rateValue + (instant - rateValue) * 0.4 : instant;
+    rateAt = now;
+    rateCount = count;
+    return rateValue;
+  }
+
+  function playerTotal() {
+    if (typeof netPlayerCount === 'function') {
+      try {
+        const count = netPlayerCount();
+        if (Number.isFinite(count)) return count;
+      } catch (e) { /* fall through */ }
+    }
+    const n = N();
+    return n && n.players ? n.players.size + (n.online ? 1 : 0) : 0;
+  }
+
+  function statusText() {
+    const n = N();
+    if (!n || !n.mode) return 'solo';
+    const count = playerTotal();
+    const base = 'Room' + (n.room ? ' ' + n.room : '');
+    const peers = count > 1 ? ' · ' + count + 'P' : '';
+    if (!n.online) return base + ' · connecting';
+    if (n.configError) return base + peers + ' · sync error';
+    if (n.mode === 'mqtt' && !n.authorityReady) return base + peers + ' · reconnecting';
+    if (n.configPending || n.localReset) return base + peers + ' · syncing';
+    return base + peers + (n.desync ? ' · resync' : '');
+  }
+
+  function syncState() {
+    const n = N();
+    const now = performance.now();
+    const links = n?.mode === 'mqtt' ? BC.api.rtc?.peerStats?.() || [] : [];
+    return {
+      online: !!(n && n.online),
+      connected: transportReady(),
+      mode: n ? n.mode : null,
+      room: n ? n.room : '',
+      players: playerTotal(),
+      ping: getPing(),
+      jitter: getJitter(),
+      desync: !!(n && n.desync),
+      silentMs: n && n.lastRx ? Math.max(0, Math.round(now - n.lastRx)) : null,
+      packets: packetCount(),
+      packetRate: Math.round(sampleRate() * 10) / 10,
+      sendRate: SEND_MS,
+      seq: n ? n.seq : 0,
+      id: n ? n.id : null,
+      localId: n ? n.id : null,
+      hostId: n ? n.hostId : null,
+      authorityReady: !!(n && n.authorityReady && n.online),
+      authority: { id: n ? n.hostId : null, agreed: !!(n && n.authorityReady && n.online) },
+      generation: n ? n.generation : 0,
+      epoch: n ? n.epoch : '',
+      seed: n ? n.seed : null,
+      dragonCount: typeof netDragonCount === 'function' ? netDragonCount() : 0,
+      catalogCount: n && n.dragonCatalog ? n.dragonCatalog.size : 0,
+      matchMode: n ? n.matchMode : null,
+      configPending: !!(n && n.configPending),
+      configError: !!(n && n.configError),
+      canConfigure: typeof netCanConfigure === 'function' ? netCanConfigure() : false,
+      pingSource: n ? n.pingSource : '',
+      latencyStale: !n || !n.lastPong || now - n.lastPong > 6000,
+      queue: (n ? n.outbox.length : 0) + links.reduce((count, l) => count + l.pending, 0),
+      links,
+      hostFramePeakMs: n?.id === n?.hostId ? lastFramePeak : n?.hostFramePeakMs ?? null,
+      editQueue: n && n.editOut ? n.editOut.size : 0,
+      pendingEdits: n && n.pendingEdits ? n.pendingEdits.size : 0
+    };
+  }
+
+  function getPing() {
+    const n = N();
+    if (!n || !n.online || !n.lastPong || !Number.isFinite(n.ping) || n.ping < 0 || performance.now() - n.lastPong > 6000) return NaN;
+    return Math.round(n.ping);
+  }
+
+  function getJitter() {
+    const n = N();
+    if (!n || !n.online || !Number.isFinite(getPing())) return NaN;
+    return Math.round(n.jitter || 0);
+  }
+
+  function emitStatus() {
+    if (typeof netEmitStatus === 'function') { netEmitStatus(); return; }
+    if (typeof BC.emit === 'function') BC.emit('netStatus', {
+      online: isOnline(),
+      mode: N() ? N().mode : null,
+      room: N() ? N().room : '',
+      players: playerTotal(),
+      ping: Number.isFinite(getPing()) ? getPing() : null,
+      desync: !!(N() && N().desync)
+    });
+  }
+
+  function setDesync(value) {
+    const n = N();
+    if (!n || n.desync === value) return;
+    n.desync = value;
+    if (value !== lastDesync) {
+      lastDesync = value;
+      emitStatus();
+    }
+  }
+
+  function watchdog() {
+    const n = N();
+    if (!n || !n.online) {
+      if (lastDesync) { lastDesync = false; }
+      joinSent = false;
+      return;
+    }
+    if (!onlineAt) onlineAt = n.onlineAt || performance.now();
+    const now = performance.now();
+    const seen = n.lastRx > 0 ? n.lastRx : onlineAt;
+    const silent = now - seen;
+
+    const pending = !!(n.configPending || n.configError || n.localReset || (n.mode === 'mqtt' && !n.authorityReady));
+    if (silent > STALE_MS || pending) {
+      setDesync(true);
+      // One join per outage; normal state packets resume on their own once the
+      // transport recovers, so repeated joins would only add noise.
+      if (silent > STALE_MS && !pending && transportReady() && !joinSent && typeof window.__netIdentity === 'function') {
+        joinSent = true;
+        try { window.__netIdentity(); } catch (e) { /* ignore */ }
+      }
+    } else {
+      joinSent = false;
+      setDesync(false);
+    }
+  }
+
+  function kick(reason) {
+    return netDisconnect(reason || '已断开对局连接');
+  }
+
+  if (typeof BC.on === 'function') {
+    BC.on('lateFrame', (_dt, now, elapsed) => {
+      const n = N();
+      if (!n?.online || n.id !== n.hostId || !(elapsed > 0)) return;
+      worstFrame = Math.max(worstFrame, Math.round(elapsed * 1000));
+      if (now - frameWindowAt < 1000) return;
+      frameWindowAt = now; n.hostFramePeakMs = lastFramePeak = worstFrame; worstFrame = 0;
+    });
+    BC.on('netPacket', function () {
+      const n = N();
+      if (!n) return;
+      if (n.online && !onlineAt) onlineAt = performance.now();
+      if (lastDesync && !n.configPending && !n.configError && !n.localReset && (n.mode !== 'mqtt' || n.authorityReady)) {
+        joinSent = false;
+        setDesync(false);
+      }
+    });
+    BC.on('netStatus', function (status) {
+      const n = N();
+      if (!n) return;
+      if (status && status.online) {
+        onlineAt = n.onlineAt || onlineAt || performance.now();
+        lastDesync = !!status.desync;
+      } else {
+        onlineAt = 0;
+        joinSent = false;
+        lastDesync = false;
+      }
+    });
+  }
+
+  const authority = {
+    get id() { const n = N(); return n ? n.hostId : null; },
+    get agreed() { const n = N(); return !!(n && n.online && n.authorityReady); }
+  };
+
+  BC.api.net = {
+    getPing: getPing,
+    getJitter: getJitter,
+    packetRate: function () { return Math.round(sampleRate() * 10) / 10; },
+    statusText: statusText,
+    sendRate: SEND_MS,
+    get connected() { return transportReady(); },
+    get online() { return isOnline(); },
+    syncState: syncState,
+    kick: kick,
+    authority: authority,
+    get authorityReady() { return authority.agreed; },
+    get authorityId() { return authority.id; },
+    get hostId() { return authority.id; },
+    get id() { const n = N(); return n ? n.id : null; },
+    get generation() { const n = N(); return n ? n.generation : 0; },
+    get dragonCount() { return typeof netDragonCount === 'function' ? netDragonCount() : 0; },
+    dragonCatalog: function () { return typeof netDragonCatalogSnapshot === 'function' ? netDragonCatalogSnapshot() : []; },
+    get configPending() { const n = N(); return !!(n && n.configPending); },
+    canConfigure: function () { return typeof netCanConfigure === 'function' && netCanConfigure(); },
+    teamFor: function (id) { return typeof netTeamFor === 'function' ? netTeamFor(id) : null; },
+    requestTeam: function (id, team) { return typeof netRequestTeam === 'function' && netRequestTeam(id, team); },
+    get isHost() { const n = N(); return !!(n && n.online && n.id && n.hostId === n.id); },
+    get isOwner() { const n = N(); return !!(n && n.online && n.id && netOwnerId() === n.id); },
+    enemies: function (a, b) { return typeof netEnemies === 'function' && netEnemies(a, b); }
+  };
+
+  function startWatchdog() {
+    if (timer !== null) return;
+    timer = setInterval(watchdog, WATCHDOG_MS);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  }
+  startWatchdog();
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', function () { if (timer !== null) { clearInterval(timer); timer = null; } });
+    window.addEventListener('pageshow', startWatchdog);
+  }
+})();
